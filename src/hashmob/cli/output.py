@@ -1,14 +1,20 @@
-"""Rich tables on stdout and status messages on stderr."""
+"""Rich tables on stdout and status messages and progress on stderr."""
 
-from collections.abc import Callable, Iterable
+import json
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
+from time import monotonic
 
 import typer
+from rich import filesize
 from rich.console import Console
-from rich.table import Table
+from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn
+from rich.table import Column as RichColumn, Table
 from rich.text import Text
 
+from ..api import TransferProgress
 from ..models import HashList
 
 
@@ -18,9 +24,54 @@ class Output:
         self.stderr = Console(stderr=True)
 
     def _message(self, label: str, message: str, style: str) -> None:
-        text = Text(f"{label} ", style=f"bold {style}")
-        text.append(message)
+        text = Text()
+        text.append(f"[{label}]", style=f"bold {style}")
+        text.append(f" {message}")
         self.stderr.print(text)
+
+    def loading_lists(self):
+        if self.stderr.is_terminal:
+            return self.stderr.status("Loading lists…", spinner="line")
+        return nullcontext()
+
+    @contextmanager
+    def transfer(self, action: str, name: str) -> Iterator[TransferProgress | None]:
+        description = f"{action} [{name}]"
+        if not self.stderr.is_terminal:
+            self.stderr.print(Text(description))
+            yield None
+            return
+
+        progress = Progress(
+            TextColumn(
+                "{task.description}", markup=False,
+                table_column=RichColumn(ratio=1, no_wrap=True, overflow="ellipsis"),
+            ),
+            BarColumn(bar_width=20),
+            TextColumn("{task.fields[percent]:>4}"),
+            DownloadColumn(),
+            TextColumn("{task.fields[speed]}"),
+            console=self.stderr,
+            expand=True,
+            transient=True,
+        )
+        task = progress.add_task(description, total=None, percent="--%", speed="—")
+        started = monotonic()
+        transferred = 0
+
+        def report(total: int | None, completed: int) -> None:
+            nonlocal transferred
+            transferred = completed
+            percent = "--%" if total is None else f"{min(100, 100 * completed // (total or 1))}%"
+            elapsed = monotonic() - started
+            speed = f"{filesize.decimal(int(completed / elapsed))}/s" if elapsed > 0 else "—"
+            progress.update(task, total=total, completed=completed, percent=percent, speed=speed)
+
+        with progress:
+            yield report
+        # A completed transfer gives the exact size even without Content-Length.
+        progress.update(task, total=transferred, percent="100%")
+        self.stderr.print(progress.get_renderable())
 
     def status(self, message: str) -> None:
         if self.debug:
@@ -89,3 +140,24 @@ def show_table(items: Iterable[HashList], columns: list[Column], count: int, tot
         values = (column.value(row) for column in columns)
         table.add_row(*(Text("–" if value is None or value == "" else str(value)) for value in values))
     Console().print(table)
+
+
+def statistic_rows(data: dict[str, object], parent: str = "") -> Iterator[tuple[str, str]]:
+    for key, value in data.items():
+        label = f"{parent} / {key}" if parent else key
+        if isinstance(value, dict) and value:
+            yield from statistic_rows(value, label)
+        else:
+            display = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            yield label, display
+
+
+def show_stats(stats: dict[str, object]) -> None:
+    console = Console()
+    if not stats:
+        console.print("No upload statistics available.")
+        return
+    table = Table("Statistic", "Value", title="HashMob upload statistics", header_style="bold cyan")
+    for label, value in statistic_rows(stats):
+        table.add_row(Text(label), Text(value))
+    console.print(table)

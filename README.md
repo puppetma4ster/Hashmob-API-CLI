@@ -1,6 +1,6 @@
 # HashMob CLI
 
-Python CLI for browsing the catalog and downloading files through the [HashMob v2 API](https://hashmob.net/api/v2/documentation).
+Python CLI for browsing the catalog, downloading files, and submitting found entries through the [HashMob v2 API](https://hashmob.net/api/v2/documentation).
 Typer provides the commands, Rich renders tables and status messages, and HTTPX handles API requests and file downloads.
 
 ## Installation
@@ -12,7 +12,21 @@ poetry install
 poetry run hashmob -h
 poetry run hashmob list -h
 poetry run hashmob load -h
+poetry run hashmob add -h
+poetry run hashmob stats -h
 ```
+
+## Configuring an API token
+
+Run `poetry run hashmob --init` or `poetry run hashmob -I` to create
+`~/.hmob/config.yaml`. Answer `y` to enter a token with hidden input or `n` to
+create the config with an empty `api-token` field. Running initialization again
+preserves the existing file. To set the token later, edit the file and set
+`api-token` to the quoted token value.
+
+Both `add` and `stats` use `--api-token` (`-k`) when supplied. Otherwise they use
+the configured token, or prompt with hidden input when the field is empty or
+the file is absent.
 
 ## Building a wheel
 
@@ -40,6 +54,11 @@ limit of 50 matches.
 Every table column can be filtered. Run `list -h` or `load -h` for the full list
 of options. Use `--columns all` to show every column, or select specific columns
 with a flag such as `--columns id,name,hashmode`.
+
+Every option has a short alias shown in command help. For example, use
+`hashmob list -O -n 'audit-*' -m 100-1000 -l 5` or
+`hashmob load -L -i 7263 -o ./downloads`. The `list` command shows a spinner
+while it loads and filters the catalog in an interactive terminal.
 
 | Syntax | Example | Meaning |
 | --- | --- | --- |
@@ -78,16 +97,48 @@ Filter combined files with `--hashmode` and `--name`, for example
 
 Filenames follow the format `<list-name>-<hash-mode>.found` or
 `<list-name>-<hash-mode>.left`. The output directory defaults to the current
-working directory. The CLI replaces invalid filename characters with underscores.
+working directory. The CLI replaces whitespace with hyphens and other invalid
+filename characters with underscores.
 If multiple lists in a single run would produce the same filename, the CLI
 saves those files in subdirectories named after their list IDs. It skips existing
 files, writes incoming data to a temporary file, and creates a hard link on
 the same filesystem once the download is complete.
 
-Use `--debug` to print color-coded status, warning, and success messages to stderr.
+In an interactive terminal, downloads show a progress bar, the received bytes,
+and the average transfer speed. The bar shows a percentage when the file size
+is available from the server and animates while the size is unknown.
+
+Use `--debug` or `-d` to print extra messages to stderr. Only the bracketed
+labels `[STATUS]`, `[WARNING]`, `[ERROR]`, and `[SUCCESS]` are color-coded.
 Errors are always printed. The CLI continues processing files after an individual
 download fails and exits with code 1 if any download failed. A run with zero matches
 exits successfully.
+
+## Submitting found entries
+
+```bash
+poetry run hashmob add --file ./results.found --hashmode 1000
+poetry run hashmob add -f ./results.found -m 1000 -k "$HASHMOB_API_TOKEN" -d
+```
+
+The `add` command sends recovered entries to the HashMob submission queue in
+one request per file. Use a UTF-8 file with one `hash:plain` or
+`hash:salt:plain` entry per line and a single hash mode throughout. Blank lines
+are skipped.
+
+In an interactive terminal, the progress bar shows how much of the request
+body has been sent. The CLI prints a confirmation after the API accepts
+the submission. HashMob processes the queued entries separately.
+
+## Viewing your upload statistics
+
+```bash
+poetry run hashmob stats
+poetry run hashmob stats -k "$HASHMOB_API_TOKEN" -d
+```
+
+The `stats` command displays the authenticated account's upload statistics in a
+table. It uses the HashMob v2 `GET /user/stats` endpoint.
 
 ## Project structure
 
@@ -95,7 +146,9 @@ exits successfully.
 | --- | --- |
 | `src/hashmob/cli/` | Typer commands, option help, and Rich output |
 | `src/hashmob/api.py` | HTTP requests and response validation |
+| `src/hashmob/config.py` | Local YAML configuration and token storage |
 | `src/hashmob/models.py` | Typed catalog records |
 | `src/hashmob/filters.py` | Filter parsing and matching |
 | `src/hashmob/catalog.py` | Catalog search and combined file selection |
 | `src/hashmob/downloads.py` | Download jobs and local file storage |
+| `src/hashmob/submissions.py` | Input validation and preparation of submissions |

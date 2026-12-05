@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from .api import HashMobAPI
+from .api import HashMobAPI, TransferProgress
 from .filters import ListFilters
 from .models import FileKind, HashList
 
@@ -16,10 +16,11 @@ WINDOWS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])"
 
 
 def safe_name(name: str) -> str:
-    name = INVALID_FILENAME.sub("_", name).strip(" .") or "Hashlist"
+    name = re.sub(r"\s", "-", name)
+    name = INVALID_FILENAME.sub("_", name).strip(".") or "Hashlist"
     if WINDOWS_DEVICE.fullmatch(name.split(".", 1)[0].rstrip()):
         name = f"_{name}"
-    return name.encode("utf-8")[:180].decode("utf-8", errors="ignore").rstrip(" .")
+    return name.encode("utf-8")[:180].decode("utf-8", errors="ignore").rstrip(".")
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,7 +35,9 @@ class Download:
     def filename(self) -> str:
         return f"{safe_name(self.name)}-{self.mode}.{self.kind}"
 
-    def save(self, api: HashMobAPI, destination: Path) -> int:
+    def save(
+        self, api: HashMobAPI, destination: Path, report: TransferProgress | None = None
+    ) -> int:
         """Publish the file after the stream completes successfully."""
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = None
@@ -42,12 +45,16 @@ class Download:
         try:
             if destination.exists() or destination.is_symlink():
                 raise FileExistsError(destination)
-            with api.stream(self.path) as chunks, NamedTemporaryFile(
+            with api.stream(self.path) as stream, NamedTemporaryFile(
                 dir=destination.parent, prefix=".hashmob-", suffix=".part", delete=False
             ) as output:
                 temporary = Path(output.name)
-                for chunk in chunks:
+                if report is not None:
+                    report(stream.size, received)
+                for chunk in stream.chunks:
                     received += output.write(chunk)
+                    if report is not None:
+                        report(stream.size, received)
             # The hard link atomically fails if another process creates the destination.
             os.link(temporary, destination)
             return received

@@ -2,16 +2,25 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import BinaryIO
 
 import httpx
 
 from .models import Category, HashList, api_int
 
 BASE_URL = "https://hashmob.net/api/v2/"
+TransferProgress = Callable[[int | None, int], None]
 
 
 class ApiError(Exception):
     """An API request or response error."""
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadStream:
+    chunks: Iterator[bytes]
+    size: int | None
 
 
 def _http_error(path: str, error: httpx.HTTPError) -> ApiError:
@@ -27,7 +36,7 @@ def _http_error(path: str, error: httpx.HTTPError) -> ApiError:
 
 
 class HashMobAPI:
-    """Read catalogs and stream file contents as bytes."""
+    """Read catalogs and transfer files through the HashMob API."""
 
     def __init__(self, client: httpx.Client):
         self.client = client
@@ -70,8 +79,51 @@ class HashMobAPI:
             modes.add(mode)
         return modes
 
+    def user_stats(self, token: str) -> dict[str, object]:
+        path = "user/stats"
+        try:
+            response = self.client.get(
+                path, headers={"Accept": "application/json", "api-key": token},
+                follow_redirects=False,
+            )
+            response.raise_for_status()
+        except httpx.HTTPError as error:
+            raise _http_error(path, error) from error
+        try:
+            data = response.json()
+        except ValueError as error:
+            raise ApiError(f"{path}: API response contains invalid JSON") from error
+        if not isinstance(data, dict):
+            raise ApiError(f"{path}: Expected a JSON object in the API response")
+        return data
+
+    def submit_founds(
+        self, body: BinaryIO, size: int, token: str, report: TransferProgress | None = None
+    ) -> None:
+        def chunks() -> Iterator[bytes]:
+            sent = 0
+            if report is not None:
+                report(size, sent)
+            while chunk := body.read(256 * 1024):
+                yield chunk
+                sent += len(chunk)
+                if report is not None:
+                    report(size, sent)
+
+        headers = {
+            "api-key": token,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Content-Length": str(size),
+        }
+        try:
+            response = self.client.post("submit", headers=headers, content=chunks(), follow_redirects=False)
+            response.raise_for_status()
+        except httpx.HTTPError as error:
+            raise _http_error("submit", error) from error
+
     @contextmanager
-    def stream(self, path: str) -> Iterator[Iterator[bytes]]:
+    def stream(self, path: str) -> Iterator[DownloadStream]:
         try:
             headers = {"Accept": "application/octet-stream, text/plain, */*;q=0.1"}
             with self.client.stream("GET", path, headers=headers) as response:
@@ -81,6 +133,10 @@ class HashMobAPI:
                 media_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
                 if media_type in ("text/html", "application/json") or media_type.endswith("+json"):
                     raise ApiError(f"{path}: Expected a download file, but HashMob returned {media_type}")
-                yield response.iter_bytes(chunk_size=256 * 1024)
+                # Content-Length measures encoded bytes. The iterator yields decoded bytes.
+                encoding = response.headers.get("content-encoding", "identity").strip().lower()
+                length = response.headers.get("content-length", "").strip()
+                size = api_int(length) if encoding == "identity" else None
+                yield DownloadStream(response.iter_bytes(chunk_size=256 * 1024), size)
         except httpx.HTTPError as error:
             raise _http_error(path, error) from error
