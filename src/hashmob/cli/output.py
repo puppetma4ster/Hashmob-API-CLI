@@ -1,0 +1,91 @@
+"""Rich tables on stdout and status messages on stderr."""
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import datetime
+
+import typer
+from rich.console import Console
+from rich.table import Table
+from rich.text import Text
+
+from ..models import HashList
+
+
+class Output:
+    def __init__(self, debug: bool):
+        self.debug = debug
+        self.stderr = Console(stderr=True)
+
+    def _message(self, label: str, message: str, style: str) -> None:
+        text = Text(f"{label} ", style=f"bold {style}")
+        text.append(message)
+        self.stderr.print(text)
+
+    def status(self, message: str) -> None:
+        if self.debug:
+            self._message("STATUS", message, "cyan")
+
+    def warning(self, message: str) -> None:
+        if self.debug:
+            self._message("WARNING", message, "yellow")
+
+    def success(self, message: str) -> None:
+        if self.debug:
+            self._message("SUCCESS", message, "green")
+
+    def error(self, message: str) -> None:
+        self._message("ERROR", message, "red")
+
+
+def timestamp(value: datetime | None) -> str | None:
+    return value.isoformat(sep=" ", timespec="seconds").replace("+00:00", "Z") if value else None
+
+
+@dataclass(frozen=True)
+class Column:
+    label: str
+    value: Callable[[HashList], object]
+    numeric: bool = False
+
+
+COLUMNS = {
+    "id": Column("ID", lambda row: row.id, numeric=True),
+    "category": Column("Category", lambda row: row.category),
+    "name": Column("Name", lambda row: row.name),
+    "hashmode": Column("Hash Mode", lambda row: ", ".join(map(str, row.modes)), numeric=True),
+    "algorithm": Column("Algorithm", lambda row: ", ".join(row.algorithm_names)),
+    "found": Column("Found", lambda row: row.found, numeric=True),
+    "left": Column("Left", lambda row: row.left, numeric=True),
+    "total": Column("Total", lambda row: row.total, numeric=True),
+    "recovered": Column("Found %", lambda row: row.recovered, numeric=True),
+    "progress": Column("Progress %", lambda row: row.progress, numeric=True),
+    "visibility": Column("Visibility", lambda row: row.visibility, numeric=True),
+    "creator": Column("Creator", lambda row: row.creator),
+    "created": Column("Created", lambda row: timestamp(row.created)),
+    "updated": Column("Updated", lambda row: timestamp(row.updated)),
+    "notes": Column("Notes", lambda row: row.notes),
+}
+DEFAULT_COLUMNS = "id,category,name,hashmode,found,total,recovered,created"
+
+
+def parse_columns(value: str) -> list[Column]:
+    if value.strip().casefold() == "all":
+        return list(COLUMNS.values())
+    names = dict.fromkeys(part.strip().casefold() for part in value.split(","))
+    try:
+        return [COLUMNS[name] for name in names]
+    except KeyError as error:
+        raise typer.BadParameter(f"Unknown column {error.args[0]!r}", param_hint="--columns") from error
+
+
+def show_table(items: Iterable[HashList], columns: list[Column], count: int, total: int) -> None:
+    table = Table(header_style="bold cyan", caption=f"{count} of {total} matches")
+    for column in columns:
+        table.add_column(
+            column.label, justify="right" if column.numeric else "left", overflow="fold"
+        )
+    for row in items:
+        values = (column.value(row) for column in columns)
+        table.add_row(*(Text("–" if value is None or value == "" else str(value)) for value in values))
+    Console().print(table)

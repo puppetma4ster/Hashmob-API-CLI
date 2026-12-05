@@ -1,0 +1,21 @@
+[project]
+name = "hashmob"
+version = "0.1.0"
+description = "Typer CLI for browsing and downloading HashMob v2 lists"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx (>=0.28,<1.0)",
+    "rich (>=14,<16)",
+    "typer (>=0.20,<1.0)",
+]
+
+[project.scripts]
+hashmob = "hashmob.cli:app"
+
+[tool.poetry]
+packages = [{ include = "hashmob", from = "src" }]
+
+[build-system]
+requires = ["poetry-core>=2.0,<3.0"]
+build-backend = "poetry.core.masonry.api"
