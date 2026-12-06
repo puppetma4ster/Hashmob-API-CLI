@@ -24,7 +24,7 @@ from .output import COLUMNS, DEFAULT_COLUMNS, Output, parse_columns, show_stats,
 app = typer.Typer(
     help="Browse and download HashMob lists, submit found entries, and view upload statistics.",
     context_settings={"help_option_names": ["-h", "--help"]},
-    add_completion=False,
+    add_completion=True,
     no_args_is_help=True,
 )
 

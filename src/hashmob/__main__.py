@@ -1,6 +1,6 @@
 """Support invocation via python -m hashmob."""
 
-from .cli import app
+from hashmob.cli import app
 
 if __name__ == "__main__":
     app()
