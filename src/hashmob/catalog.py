@@ -1,51 +1,57 @@
 """Catalog search and selection of server-generated combined left files."""
 
 from collections.abc import Callable, Iterable, Iterator
+from pathlib import Path
 
-from .api import HashMobAPI
-from .downloads import Download
-from .filters import ListFilters, glob_matches, newest_first
-from .models import Category, FileKind, HashList
+from duckdb import DuckDBPyConnection
+
+from hashmob.api import HashMobAPI
+from hashmob.downloads import Download
+from hashmob.exceptions import ApiError
+from hashmob.filters import ListFilters, glob_matches, newest_first
+from hashmob.models import Category, FileKind, HashList
+from hashmob.storage import read_combined_modes, read_official_modes, replace_catalog
+
+COMBINED_SOURCES = {
+    "combined": "combined_left",
+    "combined-premium": "combined_left_premium",
+}
 
 
-def search(
+def refresh_catalog(
     api: HashMobAPI,
-    categories: Iterable[Category],
-    filters: ListFilters,
-    status: Callable[[str], None],
     warn: Callable[[str], None],
-) -> list[HashList]:
-    selected = []
-    for category in categories:
-        status(f"Reading the {category} catalog …")
-        count = 0
-        for item in api.catalog(category, warn):
-            count += 1
-            if filters.matches(item):
-                selected.append(item)
-        status(f"{category}: {count} lists read.")
-    return newest_first(selected)
+    path: Path,
+) -> None:
+    lists = [item for category in Category for item in api.catalog(category, warn)]
+    combined = {}
+    for endpoint in COMBINED_SOURCES.values():
+        try:
+            combined[endpoint] = api.combined_modes(endpoint)
+        except ApiError as error:
+            warn(f"Could not refresh the {endpoint} index. Any cached entries will be reused. {error}")
+    replace_catalog(lists, combined, path=path)
+
+
+def search(items: Iterable[HashList], filters: ListFilters) -> list[HashList]:
+    return newest_first(item for item in items if filters.matches(item))
 
 
 def combined_downloads(
-    api: HashMobAPI,
+    connection: DuckDBPyConnection,
     categories: tuple[Category, ...],
     filters: ListFilters,
     status: Callable[[str], None],
-    warn: Callable[[str], None],
 ) -> Iterator[Download]:
     sources = []
     if not categories:
-        sources.extend((
-            ("combined", "combined_left"),
-            ("combined-premium", "combined_left_premium"),
-        ))
+        sources.extend(COMBINED_SOURCES.items())
     if Category.PREMIUM in categories:
-        sources.append(("combined-premium", "combined_left_premium"))
+        sources.append(("combined-premium", COMBINED_SOURCES["combined-premium"]))
     for name, endpoint in sources:
         if glob_matches(name, filters.names):
             status(f"Reading hash modes for {name} …")
-            for mode in sorted(api.combined_modes(endpoint)):
+            for mode in sorted(read_combined_modes(connection, endpoint)):
                 if filters.mode_matches(mode):
                     yield Download(name, mode, FileKind.LEFT, f"downloads/{endpoint}/{mode}")
 
@@ -53,11 +59,7 @@ def combined_downloads(
     if Category.OFFICIAL in categories and glob_matches(name, filters.names):
         status("Looking up hash modes for combined-official …")
         # Derive official modes from the official catalog and the public combined index.
-        official_modes = {
-            item.hashmode for item in api.catalog(Category.OFFICIAL, warn)
-            if item.hashmode is not None
-        }
-        modes = official_modes & api.combined_modes("combined_left")
+        modes = read_official_modes(connection) & read_combined_modes(connection, COMBINED_SOURCES["combined"])
         for mode in sorted(modes):
             if filters.mode_matches(mode):
                 yield Download(name, mode, FileKind.LEFT, f"downloads/official_combined_left/{mode}")

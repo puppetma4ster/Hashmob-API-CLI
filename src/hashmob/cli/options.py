@@ -4,9 +4,9 @@ from typing import Annotated
 
 import typer
 
-from ..config import read_token
-from ..filters import ListFilters, dates, numbers
-from ..models import Category
+from hashmob.config import read_token
+from hashmob.filters import ListFilters, dates, numbers
+from hashmob.models import Category
 
 CATEGORY_PANEL = "Categories"
 FILTER_PANEL = "Filters (repeatable)"

@@ -8,9 +8,7 @@ from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from typing import BinaryIO
 
-
-class SubmissionError(Exception):
-    """The input file cannot be submitted."""
+from hashmob.exceptions import SubmissionError
 
 
 @dataclass(frozen=True, slots=True)

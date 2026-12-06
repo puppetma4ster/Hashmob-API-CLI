@@ -11,6 +11,14 @@ class Category(StrEnum):
     USER = "user"
     PREMIUM = "premium"
 
+    @classmethod
+    def from_list_flags(cls, data: dict) -> "Category":
+        if data.get("premium") in (True, "1"):
+            return cls.PREMIUM
+        if data.get("official") in (True, "1"):
+            return cls.OFFICIAL
+        return cls.USER
+
 
 class FileKind(StrEnum):
     FOUND = "found"

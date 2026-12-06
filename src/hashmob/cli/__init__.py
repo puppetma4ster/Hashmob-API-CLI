@@ -1,27 +1,33 @@
 """Entry point for the HashMob CLI."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import sleep
 from typing import Annotated
 
 import httpx
 import typer
 
-from ..api import BASE_URL, ApiError, HashMobAPI
-from ..catalog import combined_downloads, search
-from ..config import ConfigError, config_path, initialize_config
-from ..downloads import download_destinations, individual_downloads
-from ..filters import ListFilters
-from ..models import Category, FileKind
-from ..submissions import SubmissionError, prepare_submission
-from .options import (
+from hashmob.api import BASE_URL, HashMobAPI
+from hashmob.catalog import combined_downloads, refresh_catalog, search
+from hashmob.config import add_database_path, catalog_path, config_path, initialize_config, read_download_settings
+from hashmob.downloads import download_destinations, individual_downloads
+from hashmob.exceptions import ApiError
+from hashmob.exceptions.cli import ErrorHandlingGroup
+from hashmob.filters import ListFilters
+from hashmob.models import Category, FileKind
+from hashmob.storage import initialize_catalog, last_refresh, open_catalog, read_lists
+from hashmob.submissions import prepare_submission
+from hashmob.cli.options import (
     Algorithms, ApiToken, Created, Creators, Debug, Found, Ids, Left, Modes, Names,
     Notes, Official, Premium, Progress, Recovered, Total, Updated, User,
     Visibility, parse_filters, prompt_api_token, resolve_api_token, selected_categories,
     validate_api_token,
 )
-from .output import COLUMNS, DEFAULT_COLUMNS, Output, parse_columns, show_stats, show_table
+from hashmob.cli.output import COLUMNS, DEFAULT_COLUMNS, Output, parse_columns, show_profile, show_stats, show_table
 
 app = typer.Typer(
+    cls=ErrorHandlingGroup,
     help="Browse and download HashMob lists, submit found entries, and view upload statistics.",
     context_settings={"help_option_names": ["-h", "--help"]},
     add_completion=True,
@@ -33,27 +39,54 @@ app = typer.Typer(
 def main(
     ctx: typer.Context,
     initialize: Annotated[bool, typer.Option(
-        "--init", "-I", help="Create ~/.hmob/config.yaml and optionally store an API token.",
+        "--init", "-I", help="Create the local catalog and config, with an optional API token.",
+    )] = False,
+    update: Annotated[bool, typer.Option(
+        "--update", "-u", help="Refresh the local catalog before running an optional command.",
     )] = False,
 ) -> None:
-    if not initialize:
-        return
-    if ctx.invoked_subcommand is not None:
+    if initialize and (ctx.invoked_subcommand is not None or update):
         raise typer.BadParameter("Run --init on its own.", param_hint="--init")
+    if initialize:
+        initialize_workspace()
+    if update:
+        path = catalog_path()
+        output = Output(False)
+        with output.loading_lists("Refreshing the local catalog…"), http_client() as client:
+            refresh_catalog(HashMobAPI(client), lambda message: output.warning(message, always=True), path)
+        typer.echo(f"Updated {path}.", err=ctx.invoked_subcommand is not None)
+
+
+def initialize_workspace() -> None:
     path = config_path()
-    try:
-        if path.exists() or path.is_symlink():
-            raise FileExistsError(path)
+    if not (path.exists() or path.is_symlink()):
         save_token = typer.confirm("Store a HashMob API token in the config file?", default=False, err=True)
         token = validate_api_token(prompt_api_token()) if save_token else None
-        initialize_config(path, token)
-    except OSError as error:
-        if isinstance(error, FileExistsError) and (path.exists() or path.is_symlink()):
+        try:
+            initialize_config(path, token)
+        except FileExistsError:
+            if not (path.exists() or path.is_symlink()):
+                raise
             typer.echo(f"Configuration already exists at {path}.")
-            return
-        Output(False).error(str(error))
-        raise typer.Exit(1) from error
-    typer.echo(f"Created {path}.")
+        else:
+            typer.echo(f"Created {path}.")
+    else:
+        typer.echo(f"Configuration already exists at {path}.")
+    if add_database_path(path):
+        typer.echo(f"Added db-path to {path}.")
+    database = catalog_path()
+    initialize_catalog(database)
+    typer.echo(f"Local catalog is ready at {database}.")
+
+
+def warn_catalog_age(refreshed_at: datetime | None, output: Output) -> None:
+    if refreshed_at is None:
+        output.warning("The local catalog is empty. Run 'hashmob --update' to populate it.", always=True)
+    elif datetime.now(UTC) - refreshed_at >= timedelta(hours=24):
+        output.warning(
+            "The local catalog is at least 24 hours old. Run 'hashmob --update' to refresh it.",
+            always=True,
+        )
 
 
 def http_client() -> httpx.Client:
@@ -83,6 +116,10 @@ def list_command(
     official: Official = False,
     user: User = False,
     premium: Premium = False,
+    mine: Annotated[bool, typer.Option(
+        "--mine", "-M", help="Fetch lists uploaded by the authenticated HashMob account.",
+    )] = False,
+    api_token: ApiToken = None,
     length: Annotated[int, typer.Option(
         "--length", "--lengh", "-l", min=1,
         help="Maximum number of matches to show, for example -l 5 or --length 100.",
@@ -97,7 +134,8 @@ def list_command(
 
     By default, search official, user, and premium lists. Repeated filters
     for the same field accept any match. Filters on different fields must
-    all match. Glob matching is case-insensitive.
+    all match. Glob matching is case-insensitive. Use --mine to look up
+    your account's lists directly, with an API token.
 
     \b
     Example
@@ -110,12 +148,15 @@ def list_command(
     visible_columns = parse_columns(columns)
     categories = selected_categories(official, user, premium) or tuple(Category)
     output = Output(debug)
-    try:
+    if mine:
+        token = resolve_api_token(api_token)
         with output.loading_lists(), http_client() as client:
-            items = search(HashMobAPI(client), categories, filters, output.status, output.warning)
-    except ApiError as error:
-        output.error(str(error))
-        raise typer.Exit(1) from error
+            uploads = HashMobAPI(client).user_hashlists(token, output.warning)
+            items = search((item for item in uploads if item.category in categories), filters)
+    else:
+        with output.loading_lists(), open_catalog() as connection:
+            warn_catalog_age(last_refresh(connection), output)
+            items = search(read_lists(connection, categories), filters)
     visible = items[:length]
     if not items:
         output.warning("No lists match the filters.")
@@ -181,44 +222,52 @@ def load_command(
     categories = selected_categories(official, user, premium)
     output = Output(debug)
     saved = skipped = failed = 0
-    try:
-        with http_client() as client:
-            api = HashMobAPI(client)
-            if combined:
-                jobs = list(combined_downloads(api, categories, filters, output.status, output.warning))
-            else:
-                kinds = tuple(kind for kind, active in ((FileKind.FOUND, found), (FileKind.LEFT, left)) if active)
-                items = search(api, categories or tuple(Category), filters, output.status, output.warning)
-                output.status(f"Found {len(items)} matching lists.")
-                jobs = []
-                for item in items:
-                    if item.modes:
-                        jobs.extend(individual_downloads(item, kinds, filters))
-                    else:
-                        output.error(f"List {item.id} has no valid hash mode.")
-                        failed += 1
-            targets = list(download_destinations(jobs, output_dir))
-            if not targets and not failed:
-                output.warning("No files match the filters.")
-                return
-            output.status(f"Selected {len(targets)} files.")
-            for job, destination in targets:
-                output.status(f"Requesting {job.path} → {destination}")
-                try:
-                    with output.transfer("Downloading", job.name) as report:
-                        size = job.save(api, destination, report)
-                except FileExistsError:
-                    output.warning(f"File already exists: {destination}")
-                    skipped += 1
-                except (ApiError, OSError) as error:
-                    output.error(f"{destination}: {error}")
-                    failed += 1
+    settings = read_download_settings()
+    with open_catalog() as connection:
+        warn_catalog_age(last_refresh(connection), output)
+        if combined:
+            jobs = list(combined_downloads(connection, categories, filters, output.status))
+        else:
+            kinds = tuple(kind for kind, active in ((FileKind.FOUND, found), (FileKind.LEFT, left)) if active)
+            items = search(read_lists(connection, categories or tuple(Category)), filters)
+            output.status(f"Found {len(items)} matching lists.")
+            jobs = []
+            for item in items:
+                if item.modes:
+                    jobs.extend(individual_downloads(item, kinds, filters))
                 else:
-                    output.success(f"Saved {destination} ({size:,} bytes).")
-                    saved += 1
-    except ApiError as error:
-        output.error(str(error))
-        raise typer.Exit(1) from error
+                    output.error(f"List {item.id} has no valid hash mode.")
+                    failed += 1
+    targets = list(download_destinations(jobs, output_dir))
+    if not targets and not failed:
+        output.warning("No files match the filters.")
+        return
+    output.status(f"Selected {len(targets)} files.")
+    with http_client() as client:
+        api = HashMobAPI(client)
+        started_download = False
+        for job, destination in targets:
+            if destination.exists() or destination.is_symlink():
+                output.warning(f"File already exists: {destination}")
+                skipped += 1
+                continue
+            if started_download and settings.timeout:
+                output.status(f"Waiting {settings.timeout}s before the next download.")
+                sleep(settings.timeout)
+            started_download = True
+            output.status(f"Requesting {job.path} → {destination}")
+            try:
+                with output.transfer("Downloading", job.name) as report:
+                    size = job.save(api, destination, report, settings=settings, warn=output.warning)
+            except FileExistsError:
+                output.warning(f"File already exists: {destination}")
+                skipped += 1
+            except (ApiError, OSError) as error:
+                output.error(f"{destination}: {error}")
+                failed += 1
+            else:
+                output.success(f"Saved {destination} ({size:,} bytes).")
+                saved += 1
 
     summary = f"{saved} saved, {skipped} skipped, {failed} failed."
     if failed:
@@ -246,31 +295,45 @@ def add_command(
       hashmob add -f ./results.found -m 1000
     """
     output = Output(debug)
-    try:
-        token = resolve_api_token(api_token)
-        output.status(f"Preparing {file.name} for hash mode {hashmode}.")
-        with prepare_submission(file, hashmode) as submission, http_client() as client:
-            output.status(f"Submitting {submission.count:,} entries.")
-            with output.transfer("Uploading", file.name) as report:
-                HashMobAPI(client).submit_founds(submission.body, submission.size, token, report)
-    except (ApiError, ConfigError, OSError, SubmissionError) as error:
-        output.error(str(error))
-        raise typer.Exit(1) from error
+    token = resolve_api_token(api_token)
+    output.status(f"Preparing {file.name} for hash mode {hashmode}.")
+    with prepare_submission(file, hashmode) as submission, http_client() as client:
+        output.status(f"Submitting {submission.count:,} entries.")
+        with output.transfer("Uploading", file.name) as report:
+            HashMobAPI(client).submit_founds(submission.body, submission.size, token, report)
 
     typer.echo(f"Submitted {submission.count:,} entries to the HashMob queue.")
 
 
 @app.command("stats")
-def stats_command(api_token: ApiToken = None, debug: Debug = False) -> None:
-    """Show upload statistics for the authenticated HashMob account."""
+def stats_command(
+    list_id: Annotated[int | None, typer.Option(
+        "--id", "-i", "-id", min=1, help="Show statistics for a list ID, for example 7263.",
+    )] = None,
+    profile: Annotated[bool, typer.Option(
+        "--profile", "-p", help="Show the authenticated account's profile.",
+    )] = False,
+    api_token: ApiToken = None,
+    debug: Debug = False,
+) -> None:
+    """Show account upload statistics, statistics for a list, or your profile."""
+    if list_id is not None and profile:
+        raise typer.BadParameter("Choose either --id or --profile.")
     output = Output(debug)
-    try:
-        token = resolve_api_token(api_token)
-        output.status("Requesting account upload statistics.")
-        with http_client() as client:
-            stats = HashMobAPI(client).user_stats(token)
-    except (ApiError, ConfigError, OSError) as error:
-        output.error(str(error))
-        raise typer.Exit(1) from error
-    show_stats(stats)
-    output.success("Loaded account upload statistics.")
+    token = resolve_api_token(api_token)
+    with http_client() as client:
+        api = HashMobAPI(client)
+        if profile:
+            output.status("Requesting account profile.")
+            show_profile(api.user_profile(token))
+        elif list_id is not None:
+            output.status(f"Requesting statistics for list {list_id}.")
+            show_stats(
+                api.hashlist_stats(list_id, token),
+                title=f"HashMob statistics for list {list_id}",
+                empty_message="No statistics available for this list.",
+            )
+        else:
+            output.status("Requesting account upload statistics.")
+            show_stats(api.user_stats(token))
+    output.success("Loaded the requested data.")

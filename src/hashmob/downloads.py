@@ -2,14 +2,17 @@
 
 import os
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import sleep
 
-from .api import HashMobAPI, TransferProgress
-from .filters import ListFilters
-from .models import FileKind, HashList
+from hashmob.api import HashMobAPI, TransferProgress
+from hashmob.config import DOWNLOAD_DEFAULTS, DownloadSettings
+from hashmob.exceptions import ApiError, DownloadInterrupted
+from hashmob.filters import ListFilters
+from hashmob.models import FileKind, HashList
 
 INVALID_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 WINDOWS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", re.I)
@@ -36,25 +39,49 @@ class Download:
         return f"{safe_name(self.name)}-{self.mode}.{self.kind}"
 
     def save(
-        self, api: HashMobAPI, destination: Path, report: TransferProgress | None = None
+        self, api: HashMobAPI, destination: Path, report: TransferProgress | None = None,
+        *, settings: DownloadSettings = DOWNLOAD_DEFAULTS, warn: Callable[[str], None] | None = None,
     ) -> int:
         """Publish the file after the stream completes successfully."""
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = None
         received = 0
+        validator = None
+        retries = 0
         try:
             if destination.exists() or destination.is_symlink():
                 raise FileExistsError(destination)
-            with api.stream(self.path) as stream, NamedTemporaryFile(
+            with NamedTemporaryFile(
                 dir=destination.parent, prefix=".hashmob-", suffix=".part", delete=False
             ) as output:
                 temporary = Path(output.name)
-                if report is not None:
-                    report(stream.size, received)
-                for chunk in stream.chunks:
-                    received += output.write(chunk)
-                    if report is not None:
-                        report(stream.size, received)
+                while True:
+                    try:
+                        with api.stream(self.path, received, validator) as stream:
+                            if stream.offset == 0:
+                                output.seek(0)
+                                output.truncate()
+                                received = 0
+                            validator = stream.validator
+                            if report is not None:
+                                report(stream.size, received)
+                            for chunk in stream.chunks:
+                                received += output.write(chunk)
+                                if report is not None:
+                                    report(stream.size, received)
+                            if stream.size is not None:
+                                if received < stream.size:
+                                    raise DownloadInterrupted("The download ended before all bytes arrived.")
+                                if received > stream.size:
+                                    raise ApiError("The download exceeded its declared size.")
+                        break
+                    except DownloadInterrupted as error:
+                        if settings.max_trys and retries >= settings.max_trys:
+                            raise ApiError(f"Download failed after {retries} retries. {error}") from error
+                        retries += 1
+                        if warn is not None:
+                            warn(f"Retrying {self.name!r} in {settings.retry}s (retry {retries}) after {error}")
+                        sleep(settings.retry)
             # The hard link atomically fails if another process creates the destination.
             os.link(temporary, destination)
             return received

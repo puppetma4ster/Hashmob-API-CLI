@@ -8,7 +8,7 @@ from decimal import Decimal
 from fnmatch import fnmatchcase
 from typing import TypeVar
 
-from .models import HashList
+from hashmob.models import HashList
 
 T = TypeVar("T", int, Decimal, date)
 Range = tuple[T, T]

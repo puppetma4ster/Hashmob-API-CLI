@@ -14,8 +14,9 @@ from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn
 from rich.table import Column as RichColumn, Table
 from rich.text import Text
 
-from ..api import TransferProgress
-from ..models import HashList
+from hashmob.api import TransferProgress
+from hashmob.exceptions.cli import report_error
+from hashmob.models import HashList
 
 
 class Output:
@@ -29,9 +30,9 @@ class Output:
         text.append(f" {message}")
         self.stderr.print(text)
 
-    def loading_lists(self):
+    def loading_lists(self, message: str = "Loading lists…"):
         if self.stderr.is_terminal:
-            return self.stderr.status("Loading lists…", spinner="line")
+            return self.stderr.status(message, spinner="line")
         return nullcontext()
 
     @contextmanager
@@ -77,8 +78,8 @@ class Output:
         if self.debug:
             self._message("STATUS", message, "cyan")
 
-    def warning(self, message: str) -> None:
-        if self.debug:
+    def warning(self, message: str, *, always: bool = False) -> None:
+        if self.debug or always:
             self._message("WARNING", message, "yellow")
 
     def success(self, message: str) -> None:
@@ -86,7 +87,7 @@ class Output:
             self._message("SUCCESS", message, "green")
 
     def error(self, message: str) -> None:
-        self._message("ERROR", message, "red")
+        report_error(message, self.stderr)
 
 
 def timestamp(value: datetime | None) -> str | None:
@@ -152,12 +153,37 @@ def statistic_rows(data: dict[str, object], parent: str = "") -> Iterator[tuple[
             yield label, display
 
 
-def show_stats(stats: dict[str, object]) -> None:
+def show_stats(
+    stats: dict[str, object], *, title: str = "HashMob upload statistics",
+    empty_message: str = "No upload statistics available.", label: str = "Statistic",
+) -> None:
     console = Console()
     if not stats:
-        console.print("No upload statistics available.")
+        console.print(empty_message)
         return
-    table = Table("Statistic", "Value", title="HashMob upload statistics", header_style="bold cyan")
+    table = Table(label, "Value", title=title, header_style="bold cyan", min_width=len(title))
     for label, value in statistic_rows(stats):
         table.add_row(Text(label), Text(value))
     console.print(table)
+
+
+def show_profile(profile: dict[str, object]) -> None:
+    fields = {
+        "id": "User ID",
+        "display_name": "Display name",
+        "email": "Email",
+        "status": "Account status",
+        "score": "Score",
+        "patreon_rank": "Patreon rank",
+        "api_balance": "API balance",
+        "anonymous": "Anonymous submissions",
+        "locale": "Language",
+        "created_at": "Created",
+        "updated_at": "Updated",
+    }
+    # Render only the documented profile fields selected for display.
+    visible = {
+        label: profile[key] for key, label in fields.items()
+        if isinstance(profile.get(key), (str, int, float, bool))
+    }
+    show_stats(visible, title="HashMob account profile", empty_message="No profile details available.", label="Field")
