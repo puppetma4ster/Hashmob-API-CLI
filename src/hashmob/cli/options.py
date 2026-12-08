@@ -8,8 +8,10 @@ from hashmob.config import read_token
 from hashmob.filters import ListFilters, dates, numbers
 from hashmob.models import Category
 
-CATEGORY_PANEL = "Categories"
-FILTER_PANEL = "Filters (repeatable)"
+CATEGORY_PANEL = "Categories"  # Help group for catalog source flags.
+FILTER_PANEL = "Filters (repeatable)"  # Help group for the shared list and load filters.
+
+# Each alias binds a value type, short and long flags, and help text to a CLI parameter.
 Ids = Annotated[list[str] | None, typer.Option(
     "--id", "-i", metavar="NUMBER[-NUMBER]", rich_help_panel=FILTER_PANEL,
     help="List ID, for example 7263, 283-17923, or 50,80-120.",
@@ -88,10 +90,12 @@ ApiToken = Annotated[str | None, typer.Option(
 
 
 def prompt_api_token() -> str:
+    """Read a token from the console without echoing the typed value."""
     return typer.prompt("HashMob API token", hide_input=True, err=True)
 
 
 def validate_api_token(token: str) -> str:
+    """Trim surrounding whitespace and validate the value for an HTTP header."""
     token = token.strip()
     if not token or any(not 33 <= ord(character) <= 126 for character in token):
         raise typer.BadParameter("Enter a nonempty API token without spaces.", param_hint="--api-token")
@@ -99,11 +103,13 @@ def validate_api_token(token: str) -> str:
 
 
 def resolve_api_token(option: str | None) -> str:
-    token = option if option is not None else read_token()
+    """Use the explicit option first, then the config, then a hidden prompt."""
+    token = option if option is not None else read_token()  # Token before interactive fallback.
     return validate_api_token(token if token is not None else prompt_api_token())
 
 
 def selected_categories(official: bool, user: bool, premium: bool) -> tuple[Category, ...]:
+    """Map the three category switches to the corresponding catalog sources."""
     return tuple(
         category for category, selected in zip(Category, (official, user, premium), strict=True)
         if selected
@@ -114,7 +120,9 @@ def parse_filters(
     ids, names, modes, algorithms, found, left, total, progress, recovered,
     visibility, creators, notes, created, updated,
 ) -> ListFilters:
+    """Convert the raw API metadata flags defined above into model filters."""
     def parse(option, values, parser=numbers, **kwargs):
+        """Parse the values using parser and label validation errors with the option name."""
         try:
             return parser(values or (), **kwargs)
         except ValueError as error:

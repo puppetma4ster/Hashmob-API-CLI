@@ -7,12 +7,15 @@ from enum import StrEnum
 
 
 class Category(StrEnum):
+    """Source of a list in the public or authenticated catalog."""
+
     OFFICIAL = "official"
     USER = "user"
     PREMIUM = "premium"
 
     @classmethod
     def from_list_flags(cls, data: dict) -> "Category":
+        """Infer the category from the flags on a row in the account catalog."""
         if data.get("premium") in (True, "1"):
             return cls.PREMIUM
         if data.get("official") in (True, "1"):
@@ -21,11 +24,14 @@ class Category(StrEnum):
 
 
 class FileKind(StrEnum):
+    """Download type and matching filename extension."""
+
     FOUND = "found"
     LEFT = "left"
 
 
 def api_int(value: object) -> int | None:
+    """Normalize integer metadata, which the API can send as a string."""
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     if isinstance(value, str) and value.isdecimal():
@@ -34,9 +40,10 @@ def api_int(value: object) -> int | None:
 
 
 def api_date(value: object) -> datetime | None:
+    """Normalize an optional API timestamp to a timezone-aware UTC datetime."""
     if isinstance(value, str):
         try:
-            date = datetime.fromisoformat(value)
+            date = datetime.fromisoformat(value)  # Parsed timestamp before UTC conversion.
         except ValueError:
             return None
         return date.replace(tzinfo=UTC) if date.tzinfo is None else date.astimezone(UTC)
@@ -44,39 +51,47 @@ def api_date(value: object) -> datetime | None:
 
 
 def api_text(value: object) -> str:
+    """Use empty text for absent or non-string API values."""
     return value if isinstance(value, str) else ""
 
 
 @dataclass(frozen=True, slots=True)
 class Algorithm:
-    name: str
-    mode: int | None
+    """Alternative algorithm reported for a hash list."""
+
+    name: str  # Display name used by the algorithm filter and table.
+    mode: int | None  # Numeric hash mode used to select found files.
 
 
 @dataclass(frozen=True, slots=True)
 class HashList:
-    id: int
-    category: Category
-    name: str
-    hashmode: int | None
-    algorithm: str
-    algorithms: tuple[Algorithm, ...]
-    found: int | None
-    total: int | None
-    progress: int | None
-    visibility: int | None
-    created: datetime | None
-    updated: datetime | None
-    creator: str
-    notes: str
+    """List metadata shared by API decoding, catalog storage, and the CLI."""
+
+    id: int  # Server identifier used in individual download URLs.
+    category: Category  # Catalog source shown in the Category column.
+    name: str  # List title used for display, filtering, and filenames.
+    hashmode: int | None  # Primary algorithm number supplied by the list.
+    algorithm: str  # Primary algorithm display name.
+    algorithms: tuple[Algorithm, ...]  # Alternative algorithms in API order.
+    found: int | None  # Number of recovered hashes.
+    total: int | None  # Total hashes reported for the list.
+    progress: int | None  # Server-side processing percentage.
+    visibility: int | None  # Numeric API visibility code.
+    created: datetime | None  # UTC creation timestamp used for default sorting.
+    updated: datetime | None  # UTC timestamp of the last server-side change.
+    creator: str  # Account name displayed for the uploader.
+    notes: str  # Optional explanatory text supplied with the list.
 
     @classmethod
     def from_api(cls, data: dict, category: Category) -> "HashList":
+        """Decode a raw list record for the given source category."""
+        # A usable list needs an identifier and a title even when other fields are absent.
         list_id = api_int(data.get("id"))
         name = data.get("name")
         if list_id is None or list_id < 1 or not isinstance(name, str) or not name.strip():
             raise ValueError("Missing or invalid ID or name")
-        variants = data.get("algorithms")
+        variants = data.get("algorithms")  # Optional raw algorithm records.
+        # Keep valid variant objects even when the API omits their hash mode.
         algorithms = tuple(
             Algorithm(api_text(item.get("algorithm")), api_int(item.get("hash_type")))
             for item in variants
@@ -101,12 +116,14 @@ class HashList:
 
     @property
     def left(self) -> int | None:
+        """Return the number of remaining hashes when both counts are available."""
         if self.total is None or self.found is None:
             return None
         return max(0, self.total - self.found)
 
     @property
     def recovered(self) -> Decimal | None:
+        """Return the recovered percentage rounded to two decimal places."""
         if not self.total or self.found is None:
             return None
         return (Decimal(100 * self.found) / self.total).quantize(Decimal("0.01"))
@@ -119,6 +136,7 @@ class HashList:
 
     @property
     def algorithm_names(self) -> tuple[str, ...]:
+        """Return unique display names in primary-then-variant order."""
         return tuple(dict.fromkeys(
             name for name in (self.algorithm, *(item.name for item in self.algorithms)) if name
         ))

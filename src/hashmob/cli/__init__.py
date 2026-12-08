@@ -15,7 +15,7 @@ from hashmob.downloads import download_destinations, individual_downloads
 from hashmob.exceptions import ApiError
 from hashmob.exceptions.cli import ErrorHandlingGroup
 from hashmob.filters import ListFilters
-from hashmob.models import Category, FileKind
+from hashmob.models import Category, FileKind, api_int
 from hashmob.storage import initialize_catalog, last_refresh, open_catalog, read_lists
 from hashmob.submissions import prepare_submission
 from hashmob.cli.options import (
@@ -26,6 +26,7 @@ from hashmob.cli.options import (
 )
 from hashmob.cli.output import COLUMNS, DEFAULT_COLUMNS, Output, parse_columns, show_profile, show_stats, show_table
 
+# Root Typer application used by the console script and module entry point.
 app = typer.Typer(
     cls=ErrorHandlingGroup,
     help="Browse and download HashMob lists, submit found entries, and view upload statistics.",
@@ -45,23 +46,26 @@ def main(
         "--update", "-u", help="Refresh the local catalog before running an optional command.",
     )] = False,
 ) -> None:
+    # ctx identifies a chained command. The flags select setup or a catalog refresh.
     if initialize and (ctx.invoked_subcommand is not None or update):
         raise typer.BadParameter("Run --init on its own.", param_hint="--init")
     if initialize:
         initialize_workspace()
     if update:
-        path = catalog_path()
-        output = Output(False)
+        path = catalog_path()  # Resolve the snapshot target before making HTTP requests.
+        output = Output(False)  # Refresh warnings are shown even without debug logging.
         with output.loading_lists("Refreshing the local catalog…"), http_client() as client:
             refresh_catalog(HashMobAPI(client), lambda message: output.warning(message, always=True), path)
         typer.echo(f"Updated {path}.", err=ctx.invoked_subcommand is not None)
 
 
 def initialize_workspace() -> None:
-    path = config_path()
+    """Create or upgrade the YAML config and initialize the configured catalog."""
+    path = config_path()  # Per-user YAML file, kept if it already exists.
     if not (path.exists() or path.is_symlink()):
+        # The answer controls whether to prompt for a token before writing the config.
         save_token = typer.confirm("Store a HashMob API token in the config file?", default=False, err=True)
-        token = validate_api_token(prompt_api_token()) if save_token else None
+        token = validate_api_token(prompt_api_token()) if save_token else None  # Optional saved key.
         try:
             initialize_config(path, token)
         except FileExistsError:
@@ -74,12 +78,13 @@ def initialize_workspace() -> None:
         typer.echo(f"Configuration already exists at {path}.")
     if add_database_path(path):
         typer.echo(f"Added db-path to {path}.")
-    database = catalog_path()
+    database = catalog_path()  # Resolved DuckDB path from the completed config.
     initialize_catalog(database)
     typer.echo(f"Local catalog is ready at {database}.")
 
 
 def warn_catalog_age(refreshed_at: datetime | None, output: Output) -> None:
+    """Warn when the recorded successful refresh is absent or at least 24 hours old."""
     if refreshed_at is None:
         output.warning("The local catalog is empty. Run 'hashmob --update' to populate it.", always=True)
     elif datetime.now(UTC) - refreshed_at >= timedelta(hours=24):
@@ -90,6 +95,7 @@ def warn_catalog_age(refreshed_at: datetime | None, output: Output) -> None:
 
 
 def http_client() -> httpx.Client:
+    """Create a client with the API base URL and shared HTTP time limits."""
     return httpx.Client(
         base_url=BASE_URL,
         follow_redirects=True,
@@ -141,23 +147,24 @@ def list_command(
     Example
       hashmob list --official --name 'audit-?*' --hashmode 100-1000 -l 5
     """
+    # Options are defined in cli.options. Convert the raw filters to typed ranges and globs.
     filters = parse_filters(
         ids, names, modes, algorithms, found, left, total, progress, recovered,
         visibility, creators, notes, created, updated,
     )
-    visible_columns = parse_columns(columns)
-    categories = selected_categories(official, user, premium) or tuple(Category)
-    output = Output(debug)
+    visible_columns = parse_columns(columns)  # Column definitions in display order.
+    categories = selected_categories(official, user, premium) or tuple(Category)  # Sources to include.
+    output = Output(debug)  # Console output and optional debug messages for this invocation.
     if mine:
-        token = resolve_api_token(api_token)
+        token = resolve_api_token(api_token)  # Key for the authenticated catalog request.
         with output.loading_lists(), http_client() as client:
-            uploads = HashMobAPI(client).user_hashlists(token, output.warning)
+            uploads = HashMobAPI(client).user_hashlists(token, output.warning)  # Account list records.
             items = search((item for item in uploads if item.category in categories), filters)
     else:
         with output.loading_lists(), open_catalog() as connection:
             warn_catalog_age(last_refresh(connection), output)
-            items = search(read_lists(connection, categories), filters)
-    visible = items[:length]
+            items = search(read_lists(connection, categories), filters)  # Filtered and sorted local records.
+    visible = items[:length]  # Apply the row limit after filtering and sorting all matches.
     if not items:
         output.warning("No lists match the filters.")
     show_table(visible, visible_columns, len(visible), len(items))
@@ -207,6 +214,7 @@ def load_command(
       hashmob load --found --user --name 'audit-*' --hashmode 100-1000 -o ./downloads
       hashmob load --combined --official --hashmode 100,1000
     """
+    # Use the same typed metadata filters as list to build the download selection.
     filters = parse_filters(
         ids, names, modes, algorithms, found_count, left_count, total, progress, recovered,
         visibility, creators, notes, created, updated,
@@ -219,33 +227,35 @@ def load_command(
         if filters != ListFilters(names=filters.names, modes=filters.modes):
             raise typer.BadParameter("Use --name or --hashmode to filter combined files.")
 
-    categories = selected_categories(official, user, premium)
-    output = Output(debug)
-    saved = skipped = failed = 0
-    settings = read_download_settings()
+    categories = selected_categories(official, user, premium)  # Empty means the command defaults.
+    output = Output(debug)  # Status and progress renderer for this batch.
+    saved = skipped = failed = 0  # File outcome counts for the final summary.
+    settings = read_download_settings()  # Wait and retry rules applied to each file.
     with open_catalog() as connection:
         warn_catalog_age(last_refresh(connection), output)
         if combined:
-            jobs = list(combined_downloads(connection, categories, filters, output.status))
+            jobs = list(combined_downloads(connection, categories, filters, output.status))  # Combined file jobs.
         else:
+            # Include each requested file type when expanding the matching lists.
             kinds = tuple(kind for kind, active in ((FileKind.FOUND, found), (FileKind.LEFT, left)) if active)
-            items = search(read_lists(connection, categories or tuple(Category)), filters)
+            items = search(read_lists(connection, categories or tuple(Category)), filters)  # Matching lists.
             output.status(f"Found {len(items)} matching lists.")
-            jobs = []
+            jobs = []  # Individual files derived from the matching lists and requested kinds.
             for item in items:
                 if item.modes:
                     jobs.extend(individual_downloads(item, kinds, filters))
                 else:
                     output.error(f"List {item.id} has no valid hash mode.")
                     failed += 1
+    # Resolve filenames and release the database connection before transferring files.
     targets = list(download_destinations(jobs, output_dir))
     if not targets and not failed:
         output.warning("No files match the filters.")
         return
     output.status(f"Selected {len(targets)} files.")
     with http_client() as client:
-        api = HashMobAPI(client)
-        started_download = False
+        api = HashMobAPI(client)  # Transport reused across the download batch.
+        started_download = False  # Delay applies only after the first actual download starts.
         for job, destination in targets:
             if destination.exists() or destination.is_symlink():
                 output.warning(f"File already exists: {destination}")
@@ -269,7 +279,7 @@ def load_command(
                 output.success(f"Saved {destination} ({size:,} bytes).")
                 saved += 1
 
-    summary = f"{saved} saved, {skipped} skipped, {failed} failed."
+    summary = f"{saved} saved, {skipped} skipped, {failed} failed."  # Final batch diagnostic.
     if failed:
         output.error(summary)
         raise typer.Exit(1)
@@ -294,8 +304,8 @@ def add_command(
     Example
       hashmob add -f ./results.found -m 1000
     """
-    output = Output(debug)
-    token = resolve_api_token(api_token)
+    output = Output(debug)  # Status and upload progress for this submission.
+    token = resolve_api_token(api_token)  # Key used for the submission request.
     output.status(f"Preparing {file.name} for hash mode {hashmode}.")
     with prepare_submission(file, hashmode) as submission, http_client() as client:
         output.status(f"Submitting {submission.count:,} entries.")
@@ -313,17 +323,26 @@ def stats_command(
     profile: Annotated[bool, typer.Option(
         "--profile", "-p", help="Show the authenticated account's profile.",
     )] = False,
+    balance: Annotated[bool, typer.Option(
+        "--balance", "-b", help="Show the authenticated account's API balance.",
+    )] = False,
     api_token: ApiToken = None,
     debug: Debug = False,
 ) -> None:
-    """Show account upload statistics, statistics for a list, or your profile."""
-    if list_id is not None and profile:
-        raise typer.BadParameter("Choose either --id or --profile.")
-    output = Output(debug)
-    token = resolve_api_token(api_token)
+    """Show upload statistics, list statistics, your profile, or your API balance."""
+    if sum((list_id is not None, profile, balance)) > 1:
+        raise typer.BadParameter("Choose one of --id, --profile, or --balance.")
+    output = Output(debug)  # Status messages for the selected stats view.
+    token = resolve_api_token(api_token)  # Key shared by all authenticated stats requests.
     with http_client() as client:
-        api = HashMobAPI(client)
-        if profile:
+        api = HashMobAPI(client)  # Account or list endpoint client.
+        if balance:
+            output.status("Requesting account API balance.")
+            value = api_int(api.user_profile(token).get("api_balance"))  # Validated API balance to display.
+            if value is None or value < 0:
+                raise ApiError("HashMob did not return a valid API balance.")
+            show_stats({"API balance": value}, title="HashMob API balance")
+        elif profile:
             output.status("Requesting account profile.")
             show_profile(api.user_profile(token))
         elif list_id is not None:

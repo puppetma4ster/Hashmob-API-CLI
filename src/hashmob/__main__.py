@@ -4,12 +4,13 @@ import sys
 
 
 def main() -> None:
+    """Load and invoke Typer while formatting errors raised before it starts."""
     try:
         from hashmob.cli import app
 
         app()
     except ImportError as error:
-        name = f" ({error.name})" if error.name else ""
+        name = f" ({error.name})" if error.name else ""  # Optional missing dependency name.
         print(f"[ERROR] Could not load a required dependency{name}.", file=sys.stderr)
         raise SystemExit(1) from None
     except KeyboardInterrupt:

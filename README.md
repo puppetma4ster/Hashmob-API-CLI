@@ -1,7 +1,16 @@
 # HashMob CLI
 
-Python CLI for browsing the catalog, downloading files, and submitting found entries through the [HashMob v2 API](https://hashmob.net/api/v2/documentation).
-Typer provides the commands, Rich renders tables and status messages, and HTTPX handles API requests and file downloads.
+Command-line client for the [HashMob v2 API](https://hashmob.net/api/v2/documentation).
+Browse the catalog, download files, submit found entries, and inspect account data.
+
+| Command | Operation |
+| --- | --- |
+| `hashmob --init` | Create the per-user configuration and initialize DuckDB. |
+| `hashmob --update` | Refresh the public catalog and combined indexes in DuckDB. |
+| `hashmob list` | Browse the local catalog. Use `--mine` to fetch your account's lists directly. |
+| `hashmob load` | Select files from the local catalog and download them from HashMob. |
+| `hashmob add` | Submit a local found file to the HashMob queue. |
+| `hashmob stats` | Show account or list statistics, your profile, or API balance. |
 
 ## Installation
 
@@ -9,48 +18,61 @@ Requires Python 3.11 or later and Poetry 2.
 
 ```bash
 poetry install
+poetry run hashmob --init
+poetry run hashmob --update
+poetry run hashmob list -l 5
+```
+
+Command help and shell completion are available through Typer.
+
+```bash
 poetry run hashmob -h
 poetry run hashmob list -h
 poetry run hashmob load -h
 poetry run hashmob add -h
 poetry run hashmob stats -h
+poetry run hashmob --show-completion
+poetry run hashmob --install-completion
 ```
 
-## Configuring an API token
+## Configuration
 
 Run `poetry run hashmob --init` or `poetry run hashmob -I` to create
-`~/.hmob/config.yaml` and initialize the DuckDB catalog. Answer `y` to enter
-a token with hidden input or `n` to
-create the config with an empty `api-token` field. For an older config,
-initialization adds a missing `db-path` field and keeps the existing values.
-To set the token later, edit the file and set
-`api-token` to the quoted token value.
+`~/.hmob/config.yaml` and initialize the DuckDB catalog. Answer `y` to enter a
+token with hidden input or `n` to leave the token unset. For an older config,
+initialization adds a missing `db-path` field and retains existing values.
 
-The `add`, `stats`, and `list --mine` commands use `--api-token` (`-k`) when supplied. Otherwise they use
-the configured token, or prompt with hidden input when the field is empty or
-the file is absent.
+With the token left unset, `--init` writes the following configuration.
+
+```yaml
+# HashMob API token for authenticated commands. Leave null to prompt.
+api-token: null
+# DuckDB catalog path. Relative paths start at this config's directory.
+db-path: ~/.hmob/catalog.duckdb
+# Seconds between file downloads. Set to 0 to skip the delay.
+timeout: 10
+# Seconds to wait before retrying an interrupted download.
+retry: 10
+# Retries per file after the initial attempt. Set to 0 for unlimited retries.
+max-trys: 0
+```
+
+For `add`, `stats`, and `list --mine`, authentication uses an explicit
+`--api-token` (`-k`) first, then the quoted `api-token` value from this file,
+then a hidden prompt. Set `db-path` to an absolute path, a path starting with
+`~`, or a path relative to the configuration directory. To reuse an existing
+catalog at a new location, move the database file before invoking HashMob.
+Existing configurations use the defaults above for absent download settings.
 
 ## Refreshing the local catalog
 
-The catalog location comes from `db-path` in `~/.hmob/config.yaml`. The default
-written by `--init` is:
-
-```yaml
-db-path: ~/.hmob/catalog.duckdb
-```
-
-Set `db-path` to an absolute path, a path starting with `~`, or a path relative
-to the configuration directory. To reuse an existing catalog at a new path,
-move the database file there before running HashMob again.
-
 ```bash
-poetry run hashmob --init
 poetry run hashmob --update
 poetry run hashmob -u list --official -l 5
 ```
 
-`--update` (`-u`) refreshes the database configured by `db-path` with the official, user,
-and premium catalogs and the combined left indexes. The first update populates
+`--update` (`-u`) refreshes the configured database with the official, user,
+and premium catalogs and the public and premium combined left indexes. The first update populates
 the database. Subsequent updates replace the previous snapshot, including
 removing lists that no longer appear in the API. If an Official, User, or
 Premium catalog request fails, the previous snapshot stays available. If a
@@ -62,32 +84,10 @@ select files, then requests the files from HashMob. Both commands warn if the
 last successful refresh was at least 24 hours ago. Put `-u` before the command
 to refresh first. After `list` or `load`, `-u` selects the User category.
 
-### Download settings
-
-New configs include the following settings. Existing configs use these defaults
-for any missing fields.
-
-```yaml
-timeout: 10
-retry: 10
-max-trys: 0
-```
-
-| Setting | Meaning |
-| --- | --- |
-| `timeout` | Seconds to wait between file downloads. Set to `0` to skip the pause. |
-| `retry` | Seconds to wait before retrying an interrupted download. |
-| `max-trys` | Number of retries per file after the initial attempt. Set to `10` for ten retries or leave at `0` for unlimited retries. |
-
-After a connection interruption, `load` resumes from the saved byte offset
-when HashMob supports byte ranges and can identify the same file version.
-Otherwise it restarts the file. If the retry limit is reached, it reports the
-failure and moves on to the next file.
-
 ## Building a wheel
 
-Run `./build-wheel.sh` from the project root. The script uses Poetry to build
-the wheel and writes it to `dist/`.
+Run `poetry build --format wheel` from the project root to write a wheel to
+`dist/`. The local `./build-wheel.sh` helper runs the same build.
 
 ## Listing hash lists
 
@@ -111,7 +111,7 @@ Every table column can be filtered. Run `list -h` or `load -h` for the full list
 of options. Use `--columns all` to show every column, or select specific columns
 with a flag such as `--columns id,name,hashmode`.
 
-Every option has a short alias shown in command help. For example, use
+Command help lists the short aliases for filter and download options. For example, use
 `hashmob list -O -n 'audit-*' -m 100-1000 -l 5` or
 `hashmob load -L -i 7263 -o ./downloads`. The `list` command shows a spinner
 while it loads and filters the catalog in an interactive terminal.
@@ -167,12 +167,19 @@ In an interactive terminal, downloads show a progress bar, the received bytes,
 and the average transfer speed. The bar shows a percentage when the file size
 is available from the server and animates while the size is unknown.
 
+After a connection interruption, `load` waits `retry` seconds and resumes from
+the saved byte offset when HashMob supports byte ranges and confirms the file
+version. Otherwise it restarts the file. When the `max-trys` limit is reached,
+the CLI reports the failure and continues with the next file.
+
+## Diagnostics and exit codes
+
 Use `--debug` or `-d` to print extra messages to stderr. Only the bracketed
 labels `[STATUS]`, `[WARNING]`, `[ERROR]`, and `[SUCCESS]` are color-coded.
 Errors use the `[ERROR]` format on stderr, including invalid options, interrupted
-commands, and failures during startup. The CLI continues processing files after an individual
-download fails and exits with code 1 if any download failed. A run with zero matches
-exits successfully.
+commands, and failures during startup. Exit code `1` indicates an operation
+failure, including a failed file in a batch. Invalid options return `2`, and
+interrupted commands return `130`. A run with zero matches exits successfully.
 
 ## Submitting found entries
 
@@ -196,13 +203,15 @@ the submission. HashMob processes the queued entries separately.
 poetry run hashmob stats
 poetry run hashmob stats --id 7263
 poetry run hashmob stats --profile
+poetry run hashmob stats --balance
 poetry run hashmob stats -k "$HASHMOB_API_TOKEN" -d
 ```
 
 The `stats` command displays the authenticated account's upload statistics by
 default. Use `--id` (`-i` or `-id`) for statistics about a specific list,
-or `--profile` (`-p`) for account details. The profile view displays selected
-fields such as the display name, account status, and score.
+or `--profile` (`-p`) for selected account details such as display name, account
+status, and score. Use `--balance` (`-b`) to show the account's API balance from
+the profile's `api_balance` field. Select at most one of these three options.
 
 ## Project structure
 

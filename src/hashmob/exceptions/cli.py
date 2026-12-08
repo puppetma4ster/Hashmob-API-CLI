@@ -20,6 +20,7 @@ from hashmob.exceptions import HashMobError
 
 
 def report_error(message: str, console: Console | None = None) -> None:
+    """Print a concise error on the supplied or default stderr console."""
     single_line = " ".join(line.strip() for line in message.splitlines() if line.strip())
     with suppress(BrokenPipeError):
         (console or Console(stderr=True)).print(Text.assemble(
@@ -28,6 +29,7 @@ def report_error(message: str, console: Console | None = None) -> None:
 
 
 def _closed_pipe() -> int:
+    """Silence further writes to a broken stdout pipe and return its exit code."""
     # Prevent Python from flushing the closed stdout pipe again at shutdown.
     with suppress(OSError, ValueError), open(os.devnull, "w") as sink:
         os.dup2(sink.fileno(), sys.stdout.fileno())
@@ -39,11 +41,12 @@ class ErrorHandlingGroup(TyperGroup):
     """Render parser and runtime errors through the same terminal handler."""
 
     def main(self, *args, standalone_mode: bool = True, **kwargs):
+        """Forward Typer invocation options and translate standalone command errors."""
         if not standalone_mode:
             return super().main(*args, standalone_mode=False, **kwargs)
 
         try:
-            code = super().main(*args, standalone_mode=False, **kwargs) or 0
+            code = super().main(*args, standalone_mode=False, **kwargs) or 0  # Process exit status.
             sys.stdout.flush()
         except NoArgsIsHelpError as error:
             report_error("Missing command or required options. Use --help for usage.")

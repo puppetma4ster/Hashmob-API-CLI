@@ -12,6 +12,7 @@ from hashmob.filters import ListFilters, glob_matches, newest_first
 from hashmob.models import Category, FileKind, HashList
 from hashmob.storage import read_combined_modes, read_official_modes, replace_catalog
 
+# Map names shown in the CLI to the corresponding API index endpoints.
 COMBINED_SOURCES = {
     "combined": "combined_left",
     "combined-premium": "combined_left_premium",
@@ -23,8 +24,9 @@ def refresh_catalog(
     warn: Callable[[str], None],
     path: Path,
 ) -> None:
-    lists = [item for category in Category for item in api.catalog(category, warn)]
-    combined = {}
+    """Fetch catalogs through api and publish their snapshot at path."""
+    lists = [item for category in Category for item in api.catalog(category, warn)]  # Public snapshot rows.
+    combined = {}  # Only refreshed indexes are passed to storage for replacement.
     for endpoint in COMBINED_SOURCES.values():
         try:
             combined[endpoint] = api.combined_modes(endpoint)
@@ -34,6 +36,7 @@ def refresh_catalog(
 
 
 def search(items: Iterable[HashList], filters: ListFilters) -> list[HashList]:
+    """Return records that match all active filters, ordered newest first."""
     return newest_first(item for item in items if filters.matches(item))
 
 
@@ -43,7 +46,8 @@ def combined_downloads(
     filters: ListFilters,
     status: Callable[[str], None],
 ) -> Iterator[Download]:
-    sources = []
+    """Choose combined downloads from cached modes for the selected categories."""
+    sources = []  # Display name and endpoint pairs selected for this command.
     if not categories:
         sources.extend(COMBINED_SOURCES.items())
     if Category.PREMIUM in categories:
@@ -55,7 +59,7 @@ def combined_downloads(
                 if filters.mode_matches(mode):
                     yield Download(name, mode, FileKind.LEFT, f"downloads/{endpoint}/{mode}")
 
-    name = "combined-official"
+    name = "combined-official"  # Display name used for filtering and naming these files.
     if Category.OFFICIAL in categories and glob_matches(name, filters.names):
         status("Looking up hash modes for combined-official …")
         # Derive official modes from the official catalog and the public combined index.
