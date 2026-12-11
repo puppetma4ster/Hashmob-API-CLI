@@ -36,12 +36,17 @@ class Download:
     mode: int  # Hash mode written into the filename.
     kind: FileKind  # File type and extension.
     path: str  # Relative API path for the file.
-    list_id: int | None = None  # Individual list ID used to resolve filename collisions.
+    list_id: int | None = None  # Individual list ID used to group file outcomes in the summary.
 
     @property
     def filename(self) -> str:
         """Return the sanitized filename with its hash mode and extension."""
         return f"{safe_name(self.name)}-{self.mode}.{self.kind}"
+
+    @property
+    def list_key(self) -> int | str:
+        """Group individual files by list ID and count each combined file separately."""
+        return self.list_id if self.list_id is not None else self.path
 
     def save(
         self, api: HashMobAPI, destination: Path, report: TransferProgress | None = None,
@@ -102,8 +107,13 @@ class Download:
 def individual_downloads(
     item: HashList, kinds: Iterable[FileKind], filters: ListFilters
 ) -> Iterator[Download]:
-    """Build the requested file jobs for item, filtering found files by hash mode."""
+    """Build file jobs for item and skip files with a known zero hash count."""
+    counts = {FileKind.FOUND: item.found, FileKind.LEFT: item.left}
     for kind in kinds:
+        if counts[kind] == 0:
+            continue
+        if not item.modes:
+            raise ApiError(f"List {item.id} has no valid hash mode.")
         if kind == FileKind.LEFT:
             mode = item.modes[0]  # The left file covers the full list and uses its primary mode.
             yield Download(item.name, mode, kind, f"hashlist/{item.id}/left", item.id)
@@ -116,16 +126,24 @@ def individual_downloads(
 def download_destinations(
     jobs: Iterable[Download], directory: Path
 ) -> Iterator[tuple[Download, Path]]:
-    """Keep unique filenames and use ID subdirectories for collisions."""
+    """Keep all files in directory and number filenames that would collide."""
     unique: dict[str, Download] = {}  # Download jobs keyed by unique API path.
     for job in jobs:
         unique.setdefault(job.path, job)
-    counts: dict[str, int] = {}  # Number of jobs sharing each case-insensitive filename.
+    reserved = {job.filename.casefold() for job in unique.values()}  # Protect unsuffixed names.
+    next_number: dict[str, int] = {}  # Next available suffix to check for each original name.
     for job in unique.values():
-        key = job.filename.casefold()  # Compare names as on case-insensitive filesystems.
-        counts[key] = counts.get(key, 0) + 1
-    for job in unique.values():
-        folder = directory  # Place collisions in a list-ID subdirectory of this root.
-        if counts[job.filename.casefold()] > 1 and job.list_id is not None:
-            folder /= str(job.list_id)
-        yield job, folder / job.filename
+        filename = job.filename
+        key = filename.casefold()  # Treat case-only differences as collisions.
+        if key in next_number:
+            stem, extension = os.path.splitext(filename)
+            number = next_number[key]
+            filename = f"{stem}-{number}{extension}"
+            while filename.casefold() in reserved:
+                number += 1
+                filename = f"{stem}-{number}{extension}"
+            reserved.add(filename.casefold())
+            next_number[key] = number + 1
+        else:
+            next_number[key] = 2
+        yield job, directory / filename

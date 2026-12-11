@@ -140,7 +140,8 @@ def list_command(
 
     By default, search official, user, and premium lists. Repeated filters
     for the same field accept any match. Filters on different fields must
-    all match. Glob matching is case-insensitive. Use --mine to look up
+    all match. Quote '*' to leave a range bound open, as in --hashmode '*-100'.
+    Glob matching is case-insensitive. Use --mine to look up
     your account's lists directly, with an API token.
 
     \b
@@ -206,7 +207,7 @@ def load_command(
 
     By default, search all three catalogs. Combined left downloads default
     to the public and premium aggregates. Quote glob patterns. Ranges
-    include both endpoints.
+    include both endpoints. Use '*' for an open bound, as in --hashmode '100-*'.
 
     \b
     Examples
@@ -230,60 +231,73 @@ def load_command(
     categories = selected_categories(official, user, premium)  # Empty means the command defaults.
     output = Output(debug)  # Status and progress renderer for this batch.
     saved = skipped = failed = 0  # File outcome counts for the final summary.
+    saved_lists: set[int | str] = set()  # Lists with at least one newly saved file.
+    failed_lists: set[int | str] = set()  # Lists with a failed job or invalid metadata.
+    planning_errors: list[str] = []  # Selection errors to report after the match count.
+    selection_status: list[str] = []  # Debug messages collected before printing the match count.
     settings = read_download_settings()  # Wait and retry rules applied to each file.
     with open_catalog() as connection:
-        warn_catalog_age(last_refresh(connection), output)
+        refreshed_at = last_refresh(connection)
         if combined:
-            jobs = list(combined_downloads(connection, categories, filters, output.status))  # Combined file jobs.
+            jobs = list(combined_downloads(connection, categories, filters, selection_status.append))
+            matched = len(jobs)  # Each combined file is a separate list.
         else:
             # Include each requested file type when expanding the matching lists.
             kinds = tuple(kind for kind, active in ((FileKind.FOUND, found), (FileKind.LEFT, left)) if active)
             items = search(read_lists(connection, categories or tuple(Category)), filters)  # Matching lists.
-            output.status(f"Found {len(items)} matching lists.")
+            matched = len({item.id for item in items})  # A list can appear in more than one category.
             jobs = []  # Individual files derived from the matching lists and requested kinds.
             for item in items:
-                if item.modes:
+                try:
                     jobs.extend(individual_downloads(item, kinds, filters))
-                else:
-                    output.error(f"List {item.id} has no valid hash mode.")
-                    failed += 1
+                except ApiError as error:
+                    planning_errors.append(str(error))
+                    failed_lists.add(item.id)
     # Resolve filenames and release the database connection before transferring files.
     targets = list(download_destinations(jobs, output_dir))
-    if not targets and not failed:
-        output.warning("No files match the filters.")
-        return
-    output.status(f"Selected {len(targets)} files.")
-    with http_client() as client:
-        api = HashMobAPI(client)  # Transport reused across the download batch.
-        started_download = False  # Delay applies only after the first actual download starts.
-        for job, destination in targets:
-            if destination.exists() or destination.is_symlink():
-                output.warning(f"File already exists: {destination}")
-                skipped += 1
-                continue
-            if started_download and settings.timeout:
-                output.status(f"Waiting {settings.timeout}s before the next download.")
-                sleep(settings.timeout)
-            started_download = True
-            output.status(f"Requesting {job.path} → {destination}")
-            try:
-                with output.transfer("Downloading", job.name) as report:
-                    size = job.save(api, destination, report, settings=settings, warn=output.warning)
-            except FileExistsError:
-                output.warning(f"File already exists: {destination}")
-                skipped += 1
-            except (ApiError, OSError) as error:
-                output.error(f"{destination}: {error}")
-                failed += 1
-            else:
-                output.success(f"Saved {destination} ({size:,} bytes).")
-                saved += 1
+    selected = len({job.list_key for job, _ in targets})
+    typer.echo(f"Matched lists: {matched}. Selected lists: {selected}. Selected files: {len(targets)}.")
+    warn_catalog_age(refreshed_at, output)
+    for message in selection_status:
+        output.status(message)
+    for message in planning_errors:
+        output.error(message)
+    if targets:
+        with http_client() as client:
+            api = HashMobAPI(client)  # Transport reused across the download batch.
+            started_download = False  # Delay applies only after the first actual download starts.
+            for job, destination in targets:
+                if destination.exists() or destination.is_symlink():
+                    output.warning(f"File already exists: {destination}")
+                    skipped += 1
+                    continue
+                if started_download and settings.timeout:
+                    output.status(f"Waiting {settings.timeout}s before the next download.")
+                    sleep(settings.timeout)
+                started_download = True
+                output.status(f"Requesting {job.path} → {destination}")
+                try:
+                    with output.transfer("Downloading", job.name) as report:
+                        size = job.save(api, destination, report, settings=settings, warn=output.warning)
+                except FileExistsError:
+                    output.warning(f"File already exists: {destination}")
+                    skipped += 1
+                except (ApiError, OSError) as error:
+                    output.error(f"{destination}: {error}")
+                    failed += 1
+                    failed_lists.add(job.list_key)
+                else:
+                    output.success(f"Saved {destination} ({size:,} bytes).")
+                    saved += 1
+                    saved_lists.add(job.list_key)
 
-    summary = f"{saved} saved, {skipped} skipped, {failed} failed."  # Final batch diagnostic.
-    if failed:
-        output.error(summary)
+    typer.echo(
+        f"Download summary: {matched} matched lists, {len(saved_lists - failed_lists)} downloaded, "
+        f"{len(failed_lists)} failed ({len(saved_lists & failed_lists)} partially downloaded)."
+    )
+    typer.echo(f"Files: {saved} downloaded, {failed} failed, {skipped} already present.")
+    if failed_lists:
         raise typer.Exit(1)
-    output.success(summary)
 
 
 @app.command("add", no_args_is_help=True)
@@ -293,7 +307,7 @@ def add_command(
         help="UTF-8 file containing found entries, for example ./results.found.",
     )],
     hashmode: Annotated[int, typer.Option(
-        "--hashmode", "-m", min=0, help="Hash mode for all entries, for example 1000.",
+        "--hashmode", "-m", min=0, help="One nonnegative integer hash mode for all entries, for example 1000.",
     )],
     api_token: ApiToken = None,
     debug: Debug = False,

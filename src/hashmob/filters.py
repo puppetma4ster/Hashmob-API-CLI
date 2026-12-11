@@ -11,49 +11,53 @@ from typing import TypeVar
 from hashmob.models import HashList
 
 T = TypeVar("T", int, Decimal, date)  # Types that can bound a filter range.
-Range = tuple[T, T]  # Inclusive lower and upper bounds.
+Range = tuple[T | None, T | None]  # Inclusive bounds, with None for an open end.
 INTEGER = r"[0-9]+"  # Pattern for counts, IDs, and hash modes.
 DECIMAL = r"[0-9]+(?:\.[0-9]+)?"  # Pattern for percentage filters.
 
 
 def numbers(values: Sequence[str], *, decimal: bool = False) -> tuple[Range, ...]:
-    """Parse repeated option values and use decimal bounds for percentages."""
+    """Parse repeated numeric filters, using an asterisk for an open bound."""
     pattern = DECIMAL if decimal else INTEGER  # Accepted syntax for each bound.
+    bound = rf"(?:{pattern}|\*)"
     convert = Decimal if decimal else int  # Constructor for both parsed bounds.
     result = []  # Validated ranges in option order.
     # Each supplied value may contain several comma-separated alternatives.
     for value in values:
         for part in value.split(","):
-            match = re.fullmatch(rf"({pattern})(?:\s*[-–]\s*({pattern}))?", part.strip())
+            match = re.fullmatch(rf"({bound})(?:\s*[-–]\s*({bound}))?", part.strip())
             if not match:
                 raise ValueError(f"{part!r} is not a valid number or range")
-            lower = convert(match[1])  # Inclusive lower bound.
-            upper = convert(match[2]) if match[2] else lower  # A single value is a one-point range.
-            if lower > upper:
+            lower = None if match[1] == "*" else convert(match[1])
+            upper = lower if match[2] is None else (None if match[2] == "*" else convert(match[2]))
+            if lower is not None and upper is not None and lower > upper:
                 raise ValueError(f"Range {part!r} has an end before its start")
             result.append((lower, upper))
-    return tuple(result)
+    return () if (None, None) in result else tuple(result)
 
 
 def dates(values: Sequence[str]) -> tuple[Range[date], ...]:
-    """Parse UTC calendar dates and inclusive ranges delimited by two dots."""
+    """Parse UTC dates and inclusive ranges, including open ends."""
+    bound = r"(?:\d{4}-\d{2}-\d{2}|\*)"
     result = []  # Validated UTC calendar ranges.
     for value in values:
         for part in value.split(","):
-            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:\.\.\d{4}-\d{2}-\d{2})?", part.strip()):
-                raise ValueError(f"Expected YYYY-MM-DD or YYYY-MM-DD..YYYY-MM-DD, got {part!r}")
+            if not re.fullmatch(rf"{bound}(?:\.\.{bound})?", part.strip()):
+                raise ValueError(f"Expected a YYYY-MM-DD date or a range such as YYYY-MM-DD..*, got {part!r}")
             lower, _, end = part.strip().partition("..")  # Date strings before parsing.
-            start_date = date.fromisoformat(lower)  # Inclusive first day.
-            end_date = date.fromisoformat(end) if end else start_date  # Inclusive last day.
-            if start_date > end_date:
+            start_date = None if lower == "*" else date.fromisoformat(lower)
+            end_date = start_date if not end else (None if end == "*" else date.fromisoformat(end))
+            if start_date is not None and end_date is not None and start_date > end_date:
                 raise ValueError(f"Range {part!r} has an end before its start")
             result.append((start_date, end_date))
-    return tuple(result)
+    return () if (None, None) in result else tuple(result)
 
 
 def in_ranges(value: T | None, ranges: Sequence[Range[T]]) -> bool:
     """Match a value against any inclusive range or accept an unset filter."""
-    return not ranges or (value is not None and any(lo <= value <= hi for lo, hi in ranges))
+    return not ranges or (value is not None and any(
+        (lo is None or lo <= value) and (hi is None or value <= hi) for lo, hi in ranges
+    ))
 
 
 def glob_matches(value: str, patterns: Sequence[str]) -> bool:

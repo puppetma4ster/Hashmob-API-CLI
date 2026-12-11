@@ -22,7 +22,7 @@ Names = Annotated[list[str] | None, typer.Option(
 )]
 Modes = Annotated[list[str] | None, typer.Option(
     "--hashmode", "-m", metavar="NUMBER[-NUMBER]", rich_help_panel=FILTER_PANEL,
-    help="Hash mode or inclusive range, for example 0,100-1000.",
+    help="Hash mode or inclusive range, for example 0,100-1000, '*-100', or '100-*'.",
 )]
 Algorithms = Annotated[list[str] | None, typer.Option(
     "--algorithm", "-a", metavar="GLOB", rich_help_panel=FILTER_PANEL,
@@ -65,7 +65,7 @@ Created = Annotated[list[str] | None, typer.Option(
     help="Creation date in UTC, for example 2025-01-01..2025-12-31.",
 )]
 Updated = Annotated[list[str] | None, typer.Option(
-    "--updated", "-U", metavar="DATE[..DATE]", rich_help_panel=FILTER_PANEL,
+    "--updated", "-D", metavar="DATE[..DATE]", rich_help_panel=FILTER_PANEL,
     help="Last updated date in UTC, for example 2025-06-01.",
 )]
 Official = Annotated[bool, typer.Option(
@@ -73,11 +73,11 @@ Official = Annotated[bool, typer.Option(
     help="Include official lists. Can be combined with other categories.",
 )]
 User = Annotated[bool, typer.Option(
-    "--user", "-u", rich_help_panel=CATEGORY_PANEL,
+    "--user", "-U", rich_help_panel=CATEGORY_PANEL,
     help="Include lists published by users.",
 )]
 Premium = Annotated[bool, typer.Option(
-    "--premium", "-p", rich_help_panel=CATEGORY_PANEL,
+    "--premium", "-P", rich_help_panel=CATEGORY_PANEL,
     help="Include premium lists. HashMob controls access to the files.",
 )]
 Debug = Annotated[bool, typer.Option(

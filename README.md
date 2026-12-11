@@ -82,7 +82,8 @@ for that index.
 `list` can run offline against the local catalog. `load` uses that database to
 select files, then requests the files from HashMob. Both commands warn if the
 last successful refresh was at least 24 hours ago. Put `-u` before the command
-to refresh first. After `list` or `load`, `-u` selects the User category.
+to refresh first. Use `-O`, `-U`, or `-P` after `list` or `load` to select Official,
+User, or Premium lists. The short form of `--updated` is `-D`.
 
 ## Building a wheel
 
@@ -120,11 +121,13 @@ while it loads and filters the catalog in an interactive terminal.
 | --- | --- | --- |
 | Glob | `--name 'audit-202[45]-?*'` | Case-insensitive. `*` matches any number of characters, `?` matches one, `[45]` matches either character, and `[!45]` excludes both. |
 | Number or range | `--hashmode 0,100-1000` | Matches a single value or an inclusive range. Use commas to list alternatives. |
+| Open numeric range | `-m '*-100'` or `-m '100-*'` | Matches modes up to 100 or from 100 onward, including 100. |
 | Percentage | `--recovered 12.5-80` | Matches an inclusive range with decimal points. The recovery percentage is `Found / Total × 100`, rounded to two decimal places. |
-| Date | `--updated 2025-01-01..2025-06-30` | Matches a UTC calendar date or an inclusive date range. |
+| Date | `--updated 2025-01-01..2025-06-30` | Matches a UTC calendar date or an inclusive date range. Use `'2025-01-01..*'` for an open end. |
 
 Repeat a flag to match any of its values. When you filter on multiple fields,
-each field must match. Quote globs so your shell passes them to the CLI.
+each field must match. A standalone `'*'` leaves a numeric or date field
+unrestricted. Quote any expression containing `*` so the shell passes it as written.
 The `--hashmode` and `--algorithm` filters also check the algorithm variants
 reported by HashMob.
 
@@ -147,6 +150,12 @@ download found files by hash mode, and add `--hashmode` to restrict the
 download to specific modes. Use `--left` to download the left file for the
 entire list. The filename uses the list's primary hash mode.
 
+For individual lists, `load` skips a requested file when its found or remaining
+hash count is known to be zero. Before transferring files, it reports how many
+lists matched and how many lists and files were selected. The final summary
+shows downloaded and failed lists, including partial downloads, followed by
+separate file counts. A list is counted as failed if any requested file fails.
+
 The `--combined` flag downloads server-generated combined left files by hash mode.
 It defaults to the public and premium aggregates. Use `--official` or `--premium`
 to select those aggregates explicitly. These are the combined left scopes
@@ -159,9 +168,11 @@ Filenames follow the format `<list-name>-<hash-mode>.found` or
 working directory. The CLI replaces whitespace with hyphens and other invalid
 filename characters with underscores.
 If multiple lists in a single run would produce the same filename, the CLI
-saves those files in subdirectories named after their list IDs. It skips existing
-files, writes incoming data to a temporary file, and creates a hard link on
-the same filesystem once the download is complete.
+adds numbered suffixes before the extension. For example, the first file is
+`Example-List-1000.left`, and the next is `Example-List-1000-2.left`. Both files
+go directly into the output directory. The CLI skips existing files, writes
+incoming data to a temporary file, and creates a hard link on the same filesystem
+once the download is complete.
 
 In an interactive terminal, downloads show a progress bar, the received bytes,
 and the average transfer speed. The bar shows a percentage when the file size
@@ -190,8 +201,8 @@ poetry run hashmob add -f ./results.found -m 1000 -k "$HASHMOB_API_TOKEN" -d
 
 The `add` command sends recovered entries to the HashMob submission queue in
 one request per file. Use a UTF-8 file with one `hash:plain` or
-`hash:salt:plain` entry per line and a single hash mode throughout. Blank lines
-are skipped.
+`hash:salt:plain` entry per line and a single hash mode throughout. Pass that
+mode to `--hashmode` as one nonnegative integer. Blank lines are skipped.
 
 In an interactive terminal, the progress bar shows how much of the request
 body has been sent. The CLI prints a confirmation after the API accepts
