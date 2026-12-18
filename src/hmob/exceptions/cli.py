@@ -16,7 +16,7 @@ except ModuleNotFoundError:
     # Typer versions that use Click as a separate dependency.
     from click.exceptions import ClickException, NoArgsIsHelpError
 
-from hashmob.exceptions import HashMobError
+from hmob.exceptions import HashMobError
 
 
 def report_error(message: str, console: Console | None = None) -> None:

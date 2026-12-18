@@ -8,8 +8,8 @@ from typing import BinaryIO
 
 import httpx
 
-from hashmob.exceptions import ApiError, DownloadInterrupted
-from hashmob.models import Category, HashList, api_int
+from hmob.exceptions import ApiError, DownloadInterrupted
+from hmob.models import Category, HashList, api_int
 
 BASE_URL = "https://hashmob.net/api/v2/"  # Prefix for all relative API paths.
 TransferProgress = Callable[[int | None, int], None]  # Total size and bytes transferred.

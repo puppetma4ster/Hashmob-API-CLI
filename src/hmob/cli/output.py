@@ -14,9 +14,10 @@ from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn
 from rich.table import Column as RichColumn, Table
 from rich.text import Text
 
-from hashmob.api import TransferProgress
-from hashmob.exceptions.cli import report_error
-from hashmob.models import HashList
+from hmob.api import TransferProgress
+from hmob.cli.controls import DownloadControls
+from hmob.exceptions.cli import report_error
+from hmob.models import HashList
 
 
 class Output:
@@ -39,16 +40,9 @@ class Output:
             return self.stderr.status(message, spinner="line")
         return nullcontext()
 
-    @contextmanager
-    def transfer(self, action: str, name: str) -> Iterator[TransferProgress | None]:
-        """Display transfer progress for an action and file name."""
-        description = f"{action} [{name}]"  # Label shown next to the progress bar.
-        if not self.stderr.is_terminal:
-            self.stderr.print(Text(description))
-            yield None
-            return
-
-        progress = Progress(  # Terminal renderer for byte counts, size, and speed.
+    def _progress(self) -> Progress:
+        """Create the shared layout for transfer progress."""
+        return Progress(
             TextColumn(
                 "{task.description}", markup=False,
                 table_column=RichColumn(ratio=1, no_wrap=True, overflow="ellipsis"),
@@ -61,6 +55,27 @@ class Output:
             expand=True,
             transient=True,
         )
+
+    def download_progress(self, batch: bool):
+        """Use one live progress bar for an interactive download queue."""
+        if batch and self.stderr.is_terminal:
+            return self._progress()
+        return nullcontext()
+
+    @contextmanager
+    def transfer(
+        self, action: str, name: str, *, queue: Progress | None = None,
+        batch: bool = False, controls: DownloadControls | None = None,
+    ) -> Iterator[TransferProgress | None]:
+        """Display a file transfer, optionally reusing the queue's live bar."""
+        description = f"{action} [{name}]"  # Label shown next to the progress bar.
+        if not self.stderr.is_terminal:
+            if not batch:
+                self.stderr.print(Text(description))
+            yield None
+            return
+
+        progress = queue if queue is not None else self._progress()
         task = progress.add_task(description, total=None, percent="--%", speed="—")  # Rich task ID.
         started = monotonic()  # Monotonic start time for the average speed.
         transferred = 0  # Latest byte count, used to finalize the display.
@@ -74,11 +89,23 @@ class Output:
             speed = f"{filesize.decimal(int(completed / elapsed))}/s" if elapsed > 0 else "—"
             progress.update(task, total=total, completed=completed, percent=percent, speed=speed)
 
-        with progress:
-            yield report
-        # A completed transfer gives the exact size even without Content-Length.
-        progress.update(task, total=transferred, percent="100%")
-        self.stderr.print(progress.get_renderable())
+        def show_pause(paused: bool) -> None:
+            label = f"[PAUSED] {description}" if paused else description
+            progress.update(task, description=label, refresh=True)
+
+        if controls is not None:
+            controls.show_pause = show_pause
+        try:
+            with nullcontext() if queue is not None else progress:
+                yield report
+            # A completed transfer gives the exact size even without Content-Length.
+            progress.update(task, total=transferred, percent="100%")
+            if queue is None:
+                self.stderr.print(progress.get_renderable())
+        finally:
+            if controls is not None:
+                controls.show_pause = None
+            progress.remove_task(task)
 
     def status(self, message: str) -> None:
         """Emit an informational message in debug mode."""

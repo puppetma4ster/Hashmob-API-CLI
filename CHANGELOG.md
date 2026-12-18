@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.5
+
+- Renamed the command, Python package, wheel, and standalone executable to `hmob`.
+- Added `hmob --version` (`-v`) to display the version and author.
+
 ## 0.2.0 (Unreleased)
 
 Changes recorded on 2026-12-06.

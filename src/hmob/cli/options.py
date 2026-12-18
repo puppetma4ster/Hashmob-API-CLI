@@ -4,9 +4,9 @@ from typing import Annotated
 
 import typer
 
-from hashmob.config import read_token
-from hashmob.filters import ListFilters, dates, numbers
-from hashmob.models import Category
+from hmob.config import read_token
+from hmob.filters import ListFilters, dates, numbers
+from hmob.models import Category
 
 CATEGORY_PANEL = "Categories"  # Help group for catalog source flags.
 FILTER_PANEL = "Filters (repeatable)"  # Help group for the shared list and load filters.

@@ -1,19 +1,21 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = []  # Package data files bundled with the executable.
-binaries = []  # Shared libraries and executable helpers to bundle.
-hiddenimports = ['shellingham.posix', 'shellingham.nt']  # Runtime shell detection imports.
-tmp_ret = collect_all('hashmob')  # Data, binaries, and imports to add for each package.
+datas = []
+binaries = []
+hiddenimports = ['shellingham.posix', 'shellingham.nt']
+tmp_ret = collect_all('hashmob')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('yaml')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('duckdb')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('shellingham')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
-a = Analysis(  # Analyze the CLI entry point and collect its dependencies.
-    ['src/hashmob/__main__.py'],
+a = Analysis(
+    ['src/hmob/__main__.py'],
     pathex=['src'],
     binaries=binaries,
     datas=datas,
@@ -25,9 +27,9 @@ a = Analysis(  # Analyze the CLI entry point and collect its dependencies.
     noarchive=False,
     optimize=0,
 )
-pyz = PYZ(a.pure)  # Archive of the collected pure-Python modules.
+pyz = PYZ(a.pure)
 
-exe = EXE(  # Standalone console executable produced by PyInstaller.
+exe = EXE(
     pyz,
     a.scripts,
     a.binaries,

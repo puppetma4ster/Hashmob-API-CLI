@@ -8,11 +8,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import sleep
 
-from hashmob.api import HashMobAPI, TransferProgress
-from hashmob.config import DOWNLOAD_DEFAULTS, DownloadSettings
-from hashmob.exceptions import ApiError, DownloadInterrupted
-from hashmob.filters import ListFilters
-from hashmob.models import FileKind, HashList
+from hmob.api import HashMobAPI, TransferProgress
+from hmob.config import DOWNLOAD_DEFAULTS, DownloadSettings
+from hmob.exceptions import ApiError, DownloadInterrupted, DownloadSizeMismatch
+from hmob.filters import ListFilters, Range, in_ranges
+from hmob.models import FileKind, HashList
 
 INVALID_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')  # Path separators and invalid characters.
 WINDOWS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", re.I)  # Reserved stems.
@@ -51,11 +51,17 @@ class Download:
     def save(
         self, api: HashMobAPI, destination: Path, report: TransferProgress | None = None,
         *, settings: DownloadSettings = DOWNLOAD_DEFAULTS, warn: Callable[[str], None] | None = None,
+        byte_ranges: tuple[Range[int], ...] = (),
+        checkpoint: Callable[[], None] | None = None,
+        wait: Callable[[int], None] | None = None,
     ) -> int:
         """Write the API file to destination using the configured retry policy.
 
         The report callback receives byte counts. The warn callback reports retries.
         """
+        # An open upper bound allows arbitrarily large responses.
+        upper_bounds = [upper for _, upper in byte_ranges if upper is not None]
+        size_limit = max(upper_bounds, default=None) if len(upper_bounds) == len(byte_ranges) else None
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = None  # Partial file to publish or remove at the end.
         received = 0  # Bytes currently in the partial file and the next retry offset.
@@ -70,7 +76,13 @@ class Download:
                 temporary = Path(output.name)
                 while True:
                     try:
+                        if checkpoint is not None:
+                            checkpoint()
                         with api.stream(self.path, received, validator) as stream:
+                            if checkpoint is not None:
+                                checkpoint()
+                            if stream.size is not None and not in_ranges(stream.size, byte_ranges):
+                                raise DownloadSizeMismatch(stream.size)
                             # A full response invalidates the previously saved prefix.
                             if stream.offset == 0:
                                 output.seek(0)
@@ -80,6 +92,12 @@ class Download:
                             if report is not None:
                                 report(stream.size, received)
                             for chunk in stream.chunks:
+                                if checkpoint is not None:
+                                    checkpoint()
+                                if stream.size is None and size_limit is not None:
+                                    next_size = received + len(chunk)
+                                    if next_size > size_limit:
+                                        raise DownloadSizeMismatch(next_size, at_least=True)
                                 received += output.write(chunk)
                                 if report is not None:
                                     report(stream.size, received)
@@ -88,6 +106,8 @@ class Download:
                                     raise DownloadInterrupted("The download ended before all bytes arrived.")
                                 if received > stream.size:
                                     raise ApiError("The download exceeded its declared size.")
+                            if not in_ranges(received, byte_ranges):
+                                raise DownloadSizeMismatch(received)
                         break
                     except DownloadInterrupted as error:
                         if settings.max_trys and retries >= settings.max_trys:
@@ -95,8 +115,10 @@ class Download:
                         retries += 1
                         if warn is not None:
                             warn(f"Retrying {self.name!r} in {settings.retry}s (retry {retries}) after {error}")
-                        sleep(settings.retry)
+                        (wait or sleep)(settings.retry)
             # The hard link atomically fails if another process creates the destination.
+            if checkpoint is not None:
+                checkpoint()
             os.link(temporary, destination)
             return received
         finally:

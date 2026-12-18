@@ -1,6 +1,6 @@
 [project]
-name = "hashmob"
-version = "0.1.0"
+name = "hmob"
+version = "0.2.5"
 description = "Typer CLI for browsing and downloading HashMob v2 lists"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,10 +14,10 @@ dependencies = [
 ]
 
 [project.scripts]
-hashmob = "hashmob.__main__:main"
+hmob = "hmob.__main__:main"
 
 [tool.poetry]
-packages = [{ include = "hashmob", from = "src" }]
+packages = [{ include = "hmob", from = "src" }]
 
 [build-system]
 requires = ["poetry-core>=2.0,<3.0"]

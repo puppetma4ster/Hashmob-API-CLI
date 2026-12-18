@@ -1,0 +1,1 @@
+poetry run pyinstaller --clean --noconfirm --onefile     --name hmob     --paths src     --collect-all hashmob     --collect-all yaml   --collect-all duckdb  --collect-all shellingham     --hidden-import shellingham.posix     --hidden-import shellingham.nt     src/hmob/__main__.py 

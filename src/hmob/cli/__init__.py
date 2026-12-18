@@ -1,30 +1,31 @@
-"""Entry point for the HashMob CLI."""
+"""Entry point for the hmob CLI."""
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from time import sleep
 from typing import Annotated
 
 import httpx
 import typer
 
-from hashmob.api import BASE_URL, HashMobAPI
-from hashmob.catalog import combined_downloads, refresh_catalog, search
-from hashmob.config import add_database_path, catalog_path, config_path, initialize_config, read_download_settings
-from hashmob.downloads import download_destinations, individual_downloads
-from hashmob.exceptions import ApiError
-from hashmob.exceptions.cli import ErrorHandlingGroup
-from hashmob.filters import ListFilters
-from hashmob.models import Category, FileKind, api_int
-from hashmob.storage import initialize_catalog, last_refresh, open_catalog, read_lists
-from hashmob.submissions import prepare_submission
-from hashmob.cli.options import (
+from hmob import VERSION_BANNER
+from hmob.api import BASE_URL, HashMobAPI
+from hmob.catalog import combined_downloads, refresh_catalog, search
+from hmob.config import add_database_path, catalog_path, config_path, initialize_config, read_download_settings
+from hmob.downloads import download_destinations, individual_downloads
+from hmob.exceptions import ApiError, DownloadQueueStopped, DownloadSizeMismatch, DownloadSkipped
+from hmob.exceptions.cli import ErrorHandlingGroup
+from hmob.filters import ListFilters, numbers
+from hmob.models import Category, FileKind, api_int
+from hmob.storage import initialize_catalog, last_refresh, open_catalog, read_lists
+from hmob.submissions import prepare_submission
+from hmob.cli.controls import download_controls
+from hmob.cli.options import (
     Algorithms, ApiToken, Created, Creators, Debug, Found, Ids, Left, Modes, Names,
     Notes, Official, Premium, Progress, Recovered, Total, Updated, User,
     Visibility, parse_filters, prompt_api_token, resolve_api_token, selected_categories,
     validate_api_token,
 )
-from hashmob.cli.output import COLUMNS, DEFAULT_COLUMNS, Output, parse_columns, show_profile, show_stats, show_table
+from hmob.cli.output import COLUMNS, DEFAULT_COLUMNS, Output, parse_columns, show_profile, show_stats, show_table
 
 # Root Typer application used by the console script and module entry point.
 app = typer.Typer(
@@ -45,7 +46,13 @@ def main(
     update: Annotated[bool, typer.Option(
         "--update", "-u", help="Refresh the local catalog before running an optional command.",
     )] = False,
+    version: Annotated[bool, typer.Option(
+        "--version", "-v", help="Show the installed program version and exit.",
+    )] = False,
 ) -> None:
+    if version:
+        typer.echo(VERSION_BANNER)
+        raise typer.Exit()
     # ctx identifies a chained command. The flags select setup or a catalog refresh.
     if initialize and (ctx.invoked_subcommand is not None or update):
         raise typer.BadParameter("Run --init on its own.", param_hint="--init")
@@ -86,10 +93,10 @@ def initialize_workspace() -> None:
 def warn_catalog_age(refreshed_at: datetime | None, output: Output) -> None:
     """Warn when the recorded successful refresh is absent or at least 24 hours old."""
     if refreshed_at is None:
-        output.warning("The local catalog is empty. Run 'hashmob --update' to populate it.", always=True)
+        output.warning("The local catalog is empty. Run 'hmob --update' to populate it.", always=True)
     elif datetime.now(UTC) - refreshed_at >= timedelta(hours=24):
         output.warning(
-            "The local catalog is at least 24 hours old. Run 'hashmob --update' to refresh it.",
+            "The local catalog is at least 24 hours old. Run 'hmob --update' to refresh it.",
             always=True,
         )
 
@@ -146,7 +153,7 @@ def list_command(
 
     \b
     Example
-      hashmob list --official --name 'audit-?*' --hashmode 100-1000 -l 5
+      hmob list --official --name 'audit-?*' --hashmode 100-1000 -l 5
     """
     # Options are defined in cli.options. Convert the raw filters to typed ranges and globs.
     filters = parse_filters(
@@ -195,8 +202,12 @@ def load_command(
     found: Annotated[bool, typer.Option("--found", "-f", help="Download found files by hash mode.")] = False,
     left: Annotated[bool, typer.Option("--left", "-L", help="Download left files.")] = False,
     combined: Annotated[bool, typer.Option(
-        "--combined", "-c", help="Download combined left files. Filter with --name and --hashmode.",
+        "--combined", "-c", help="Download combined left files. Filter with --name, --hashmode, and --bytes.",
     )] = False,
+    sizes: Annotated[list[str] | None, typer.Option(
+        "--bytes", "-B", metavar="RANGE",
+        help="Keep files in the specified byte ranges after catalog filtering. For example, '2000-*' or '*-20000'.",
+    )] = None,
     output_dir: Annotated[Path, typer.Option(
         "--output-dir", "-o", file_okay=False, dir_okay=True,
         help="Destination directory, for example ./downloads. Defaults to the current working directory.",
@@ -208,29 +219,37 @@ def load_command(
     By default, search all three catalogs. Combined left downloads default
     to the public and premium aggregates. Quote glob patterns. Ranges
     include both endpoints. Use '*' for an open bound, as in --hashmode '100-*'.
+    In an interactive batch, press p to pause, r to resume, s to skip, or q to stop.
 
     \b
     Examples
-      hashmob load --left --id 7263
-      hashmob load --found --user --name 'audit-*' --hashmode 100-1000 -o ./downloads
-      hashmob load --combined --official --hashmode 100,1000
+      hmob load --left --id 7263
+      hmob load --found --user --name 'audit-*' --hashmode 100-1000 -o ./downloads
+      hmob load --combined --official --hashmode 100,1000
     """
     # Use the same typed metadata filters as list to build the download selection.
     filters = parse_filters(
         ids, names, modes, algorithms, found_count, left_count, total, progress, recovered,
         visibility, creators, notes, created, updated,
     )
+    try:
+        byte_ranges = numbers(sizes or ())
+    except ValueError as error:
+        raise typer.BadParameter(str(error), param_hint="--bytes") from error
     if not (found or left or combined):
         raise typer.BadParameter("Choose --found, --left, or --combined.")
     if combined:
         if found or user:
             raise typer.BadParameter("Combined left files are available for the public, official, and premium scopes.")
         if filters != ListFilters(names=filters.names, modes=filters.modes):
-            raise typer.BadParameter("Use --name or --hashmode to filter combined files.")
+            raise typer.BadParameter("Use --name, --hashmode, or --bytes to filter combined files.")
 
     categories = selected_categories(official, user, premium)  # Empty means the command defaults.
     output = Output(debug)  # Status and progress renderer for this batch.
     saved = skipped = failed = 0  # File outcome counts for the final summary.
+    skipped_by_size = 0  # Files rejected by the byte filter during transfer.
+    skipped_by_user = 0  # Transfers discarded with the keyboard shortcut.
+    stopped = False  # The user ended the queue early.
     saved_lists: set[int | str] = set()  # Lists with at least one newly saved file.
     failed_lists: set[int | str] = set()  # Lists with a failed job or invalid metadata.
     planning_errors: list[str] = []  # Selection errors to report after the match count.
@@ -255,7 +274,10 @@ def load_command(
                     failed_lists.add(item.id)
     # Resolve filenames and release the database connection before transferring files.
     targets = list(download_destinations(jobs, output_dir))
-    selected = len({job.list_key for job, _ in targets})
+    positions = {
+        key: index for index, key in enumerate(dict.fromkeys(job.list_key for job, _ in targets), start=1)
+    }
+    selected = len(positions)  # Multiple files from the same list share one queue position.
     typer.echo(f"Matched lists: {matched}. Selected lists: {selected}. Selected files: {len(targets)}.")
     warn_catalog_age(refreshed_at, output)
     for message in selection_status:
@@ -263,7 +285,15 @@ def load_command(
     for message in planning_errors:
         output.error(message)
     if targets:
-        with http_client() as client:
+        batch = len(targets) > 1
+        interactive = batch and output.stderr.is_terminal
+        with (
+            download_controls(interactive) as controls,
+            output.download_progress(batch) as queue,
+            http_client() as client,
+        ):
+            if controls.read_keys is not None:
+                typer.echo("Download controls: p pause, r resume, s skip file, q quit queue.", err=True)
             api = HashMobAPI(client)  # Transport reused across the download batch.
             started_download = False  # Delay applies only after the first actual download starts.
             for job, destination in targets:
@@ -271,14 +301,29 @@ def load_command(
                     output.warning(f"File already exists: {destination}")
                     skipped += 1
                     continue
-                if started_download and settings.timeout:
-                    output.status(f"Waiting {settings.timeout}s before the next download.")
-                    sleep(settings.timeout)
-                started_download = True
-                output.status(f"Requesting {job.path} → {destination}")
+                action = f"List {positions[job.list_key]}/{selected} Downloading" if batch else "Downloading"
                 try:
-                    with output.transfer("Downloading", job.name) as report:
-                        size = job.save(api, destination, report, settings=settings, warn=output.warning)
+                    with output.transfer(action, job.name, queue=queue, batch=batch, controls=controls) as report:
+                        if started_download and settings.timeout:
+                            output.status(f"Waiting {settings.timeout}s before the next download.")
+                            controls.wait(settings.timeout)
+                        controls.checkpoint()
+                        started_download = True
+                        output.status(f"Requesting {job.path} → {destination}")
+                        size = job.save(
+                            api, destination, report, settings=settings,
+                            warn=output.warning, byte_ranges=byte_ranges,
+                            checkpoint=controls.checkpoint if interactive else None, wait=controls.wait,
+                        )
+                except DownloadSkipped:
+                    skipped_by_user += 1
+                    output.status(f"Skipped {destination.name} at your request.")
+                except DownloadQueueStopped:
+                    stopped = True
+                    break
+                except DownloadSizeMismatch as error:
+                    output.status(f"Skipped {destination.name}. {error}")
+                    skipped_by_size += 1
                 except FileExistsError:
                     output.warning(f"File already exists: {destination}")
                     skipped += 1
@@ -295,7 +340,11 @@ def load_command(
         f"Download summary: {matched} matched lists, {len(saved_lists - failed_lists)} downloaded, "
         f"{len(failed_lists)} failed ({len(saved_lists & failed_lists)} partially downloaded)."
     )
-    typer.echo(f"Files: {saved} downloaded, {failed} failed, {skipped} already present.")
+    size_summary = f", {skipped_by_size} skipped by size" if byte_ranges else ""
+    user_summary = f", {skipped_by_user} skipped by user" if skipped_by_user else ""
+    typer.echo(f"Files: {saved} downloaded, {failed} failed, {skipped} already present{size_summary}{user_summary}.")
+    if stopped:
+        raise typer.Exit(130)
     if failed_lists:
         raise typer.Exit(1)
 
@@ -316,7 +365,7 @@ def add_command(
 
     \b
     Example
-      hashmob add -f ./results.found -m 1000
+      hmob add -f ./results.found -m 1000
     """
     output = Output(debug)  # Status and upload progress for this submission.
     token = resolve_api_token(api_token)  # Key used for the submission request.

@@ -5,12 +5,12 @@ from pathlib import Path
 
 from duckdb import DuckDBPyConnection
 
-from hashmob.api import HashMobAPI
-from hashmob.downloads import Download
-from hashmob.exceptions import ApiError
-from hashmob.filters import ListFilters, glob_matches, newest_first
-from hashmob.models import Category, FileKind, HashList
-from hashmob.storage import read_combined_modes, read_official_modes, replace_catalog
+from hmob.api import HashMobAPI
+from hmob.downloads import Download
+from hmob.exceptions import ApiError
+from hmob.filters import ListFilters, glob_matches, newest_first
+from hmob.models import Category, FileKind, HashList
+from hmob.storage import read_combined_modes, read_official_modes, replace_catalog
 
 # Map names shown in the CLI to the corresponding API index endpoints.
 COMBINED_SOURCES = {

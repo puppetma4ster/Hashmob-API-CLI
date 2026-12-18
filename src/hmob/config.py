@@ -7,7 +7,7 @@ from tempfile import NamedTemporaryFile
 
 import yaml
 
-from hashmob.exceptions import ConfigError
+from hmob.exceptions import ConfigError
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +75,7 @@ def catalog_path() -> Path:
     config = config_path()
     data = _read_config(config)  # Configuration mapping that supplies the database path.
     if "db-path" not in data:
-        raise ConfigError(f"Set db-path in {config} or run 'hashmob --init' to add the default path.")
+        raise ConfigError(f"Set db-path in {config} or run 'hmob --init' to add the default path.")
     value = data["db-path"]  # Path string as written in YAML.
     if not isinstance(value, str) or not value.strip() or "\0" in value:
         raise ConfigError(f"The db-path value in {config} must be a nonempty path string.")

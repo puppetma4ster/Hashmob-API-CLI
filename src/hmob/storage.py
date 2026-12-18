@@ -9,9 +9,9 @@ from pathlib import Path
 
 import duckdb
 
-from hashmob.config import catalog_path
-from hashmob.exceptions import CatalogError
-from hashmob.models import Algorithm, Category, HashList
+from hmob.config import catalog_path
+from hmob.exceptions import CatalogError
+from hmob.models import Algorithm, Category, HashList
 
 # Catalog records, combined mode indexes, and the last successful refresh timestamp.
 SCHEMA = """
@@ -59,7 +59,7 @@ def open_catalog(
     if writable:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     elif not path.exists():
-        raise CatalogError("The local catalog does not exist. Run 'hashmob --update' to create it.")
+        raise CatalogError("The local catalog does not exist. Run 'hmob --update' to create it.")
     try:
         with duckdb.connect(str(path), read_only=not writable) as connection:
             yield connection

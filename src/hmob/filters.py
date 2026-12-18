@@ -8,7 +8,7 @@ from decimal import Decimal
 from fnmatch import fnmatchcase
 from typing import TypeVar
 
-from hashmob.models import HashList
+from hmob.models import HashList
 
 T = TypeVar("T", int, Decimal, date)  # Types that can bound a filter range.
 Range = tuple[T | None, T | None]  # Inclusive bounds, with None for an open end.

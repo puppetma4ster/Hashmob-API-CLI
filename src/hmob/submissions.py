@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from typing import BinaryIO
 
-from hashmob.exceptions import SubmissionError
+from hmob.exceptions import SubmissionError
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,16 +1,17 @@
-# HashMob CLI
+# hmob
 
 Command-line client for the [HashMob v2 API](https://hashmob.net/api/v2/documentation).
 Browse the catalog, download files, submit found entries, and inspect account data.
 
 | Command | Operation |
 | --- | --- |
-| `hashmob --init` | Create the per-user configuration and initialize DuckDB. |
-| `hashmob --update` | Refresh the public catalog and combined indexes in DuckDB. |
-| `hashmob list` | Browse the local catalog. Use `--mine` to fetch your account's lists directly. |
-| `hashmob load` | Select files from the local catalog and download them from HashMob. |
-| `hashmob add` | Submit a local found file to the HashMob queue. |
-| `hashmob stats` | Show account or list statistics, your profile, or API balance. |
+| `hmob --version` | Show the program version and author. |
+| `hmob --init` | Create the per-user configuration and initialize DuckDB. |
+| `hmob --update` | Refresh the public catalog and combined indexes in DuckDB. |
+| `hmob list` | Browse the local catalog. Use `--mine` to fetch your account's lists directly. |
+| `hmob load` | Select files from the local catalog and download them from HashMob. |
+| `hmob add` | Submit a local found file to the HashMob queue. |
+| `hmob stats` | Show account or list statistics, your profile, or API balance. |
 
 ## Installation
 
@@ -18,26 +19,27 @@ Requires Python 3.11 or later and Poetry 2.
 
 ```bash
 poetry install
-poetry run hashmob --init
-poetry run hashmob --update
-poetry run hashmob list -l 5
+poetry run hmob -v
+poetry run hmob --init
+poetry run hmob --update
+poetry run hmob list -l 5
 ```
 
 Command help and shell completion are available through Typer.
 
 ```bash
-poetry run hashmob -h
-poetry run hashmob list -h
-poetry run hashmob load -h
-poetry run hashmob add -h
-poetry run hashmob stats -h
-poetry run hashmob --show-completion
-poetry run hashmob --install-completion
+poetry run hmob -h
+poetry run hmob list -h
+poetry run hmob load -h
+poetry run hmob add -h
+poetry run hmob stats -h
+poetry run hmob --show-completion
+poetry run hmob --install-completion
 ```
 
 ## Configuration
 
-Run `poetry run hashmob --init` or `poetry run hashmob -I` to create
+Run `poetry run hmob --init` or `poetry run hmob -I` to create
 `~/.hmob/config.yaml` and initialize the DuckDB catalog. Answer `y` to enter a
 token with hidden input or `n` to leave the token unset. For an older config,
 initialization adds a missing `db-path` field and retains existing values.
@@ -67,8 +69,8 @@ Existing configurations use the defaults above for absent download settings.
 ## Refreshing the local catalog
 
 ```bash
-poetry run hashmob --update
-poetry run hashmob -u list --official -l 5
+poetry run hmob --update
+poetry run hmob -u list --official -l 5
 ```
 
 `--update` (`-u`) refreshes the configured database with the official, user,
@@ -90,14 +92,18 @@ User, or Premium lists. The short form of `--updated` is `-D`.
 Run `poetry build --format wheel` from the project root to write a wheel to
 `dist/`. The local `./build-wheel.sh` helper runs the same build.
 
+With PyInstaller available in the Poetry environment, run
+`poetry run pyinstaller hmob.spec` after `poetry install` to build the standalone
+`hmob` executable in `dist/`.
+
 ## Listing hash lists
 
 ```bash
-poetry run hashmob list
-poetry run hashmob list --official --user --length 5
-poetry run hashmob list --premium --name 'audit-202[45]-*' --hashmode 100-1000 -l 100
-poetry run hashmob list --id 283-17923 --created 2025-01-01..2025-12-31 --recovered 12.5-80
-poetry run hashmob list --creator 'team-?' --notes '*test*' --columns all --debug
+poetry run hmob list
+poetry run hmob list --official --user --length 5
+poetry run hmob list --premium --name 'audit-202[45]-*' --hashmode 100-1000 -l 100
+poetry run hmob list --id 283-17923 --created 2025-01-01..2025-12-31 --recovered 12.5-80
+poetry run hmob list --creator 'team-?' --notes '*test*' --columns all --debug
 ```
 
 The CLI searches official, user, and premium lists by default. You can combine
@@ -113,8 +119,8 @@ of options. Use `--columns all` to show every column, or select specific columns
 with a flag such as `--columns id,name,hashmode`.
 
 Command help lists the short aliases for filter and download options. For example, use
-`hashmob list -O -n 'audit-*' -m 100-1000 -l 5` or
-`hashmob load -L -i 7263 -o ./downloads`. The `list` command shows a spinner
+`hmob list -O -n 'audit-*' -m 100-1000 -l 5` or
+`hmob load -L -i 7263 -o ./downloads`. The `list` command shows a spinner
 while it loads and filters the catalog in an interactive terminal.
 
 | Syntax | Example | Meaning |
@@ -131,18 +137,19 @@ unrestricted. Quote any expression containing `*` so the shell passes it as writ
 The `--hashmode` and `--algorithm` filters also check the algorithm variants
 reported by HashMob.
 
-Use `poetry run hashmob list --mine` to fetch the authenticated account's own
+Use `poetry run hmob list --mine` to fetch the authenticated account's own
 lists directly from HashMob. The same filters, sorting, and display options apply.
 
 ## Downloading files
 
 ```bash
-poetry run hashmob load --left --id 7263
-poetry run hashmob load --found --left --id 7263 --output-dir ./downloads
-poetry run hashmob load --left --official --name 'audit-*' --hashmode 100-1000 --debug
-poetry run hashmob load --left --user --id 283-17923 --output-dir ./downloads
-poetry run hashmob load --combined --hashmode 100-1000 --output-dir ./downloads
-poetry run hashmob load --combined --official --premium --hashmode 100,1000
+poetry run hmob load --left --id 7263
+poetry run hmob load --found --left --id 7263 --output-dir ./downloads
+poetry run hmob load --left --official --name 'audit-*' --hashmode 100-1000 --debug
+poetry run hmob load --left --user --id 283-17923 --output-dir ./downloads
+poetry run hmob load --left -n '*.de' --bytes '2000-*'
+poetry run hmob load --combined --hashmode 100-1000 --output-dir ./downloads
+poetry run hmob load --combined --official --premium --hashmode 100,1000
 ```
 
 The `load` command downloads files for all matching lists. Use `--found` to
@@ -156,11 +163,20 @@ lists matched and how many lists and files were selected. The final summary
 shows downloaded and failed lists, including partial downloads, followed by
 separate file counts. A list is counted as failed if any requested file fails.
 
+Use `--bytes` (`-B`) to filter the files selected by the catalog query by size
+in bytes. Bounds are inclusive, so `'2000-*'` keeps files of at least 2,000
+bytes and `'20001-*'` keeps files larger than 20,000 bytes. You can also use
+`'2000-20000'` for a closed range or `'*-20000'` for an upper bound.
+
+The CLI checks the size reported by the download response for the selected
+files. If the total size is unknown, it counts bytes as they arrive. A file
+outside the requested ranges is discarded and counted as skipped by size.
+
 The `--combined` flag downloads server-generated combined left files by hash mode.
 It defaults to the public and premium aggregates. Use `--official` or `--premium`
 to select those aggregates explicitly. These are the combined left scopes
 described in the [HashMob OpenAPI specification](https://hashmob.net/docs/api-v2-docs.json).
-Filter combined files with `--hashmode` and `--name`, for example
+Filter combined files with `--hashmode`, `--name`, and `--bytes`, for example
 `--name 'combined-premium'`.
 
 Filenames follow the format `<list-name>-<hash-mode>.found` or
@@ -176,7 +192,14 @@ once the download is complete.
 
 In an interactive terminal, downloads show a progress bar, the received bytes,
 and the average transfer speed. The bar shows a percentage when the file size
-is available from the server and animates while the size is unknown.
+is available from the server and animates while the size is unknown. A batch
+reuses one live line with a `List N/total` counter. Files from the same list
+share a counter position.
+
+In an interactive batch, press `p` to pause, `r` to resume, `s` to discard the
+current partial file and continue, or `q` to stop the queue. Completed files
+are kept. Key presses take effect at transfer checkpoints, so an outstanding
+network read can delay the response.
 
 After a connection interruption, `load` waits `retry` seconds and resumes from
 the saved byte offset when HashMob supports byte ranges and confirms the file
@@ -195,8 +218,8 @@ interrupted commands return `130`. A run with zero matches exits successfully.
 ## Submitting found entries
 
 ```bash
-poetry run hashmob add --file ./results.found --hashmode 1000
-poetry run hashmob add -f ./results.found -m 1000 -k "$HASHMOB_API_TOKEN" -d
+poetry run hmob add --file ./results.found --hashmode 1000
+poetry run hmob add -f ./results.found -m 1000 -k "$HASHMOB_API_TOKEN" -d
 ```
 
 The `add` command sends recovered entries to the HashMob submission queue in
@@ -211,11 +234,11 @@ the submission. HashMob processes the queued entries separately.
 ## Viewing statistics and your profile
 
 ```bash
-poetry run hashmob stats
-poetry run hashmob stats --id 7263
-poetry run hashmob stats --profile
-poetry run hashmob stats --balance
-poetry run hashmob stats -k "$HASHMOB_API_TOKEN" -d
+poetry run hmob stats
+poetry run hmob stats --id 7263
+poetry run hmob stats --profile
+poetry run hmob stats --balance
+poetry run hmob stats -k "$HASHMOB_API_TOKEN" -d
 ```
 
 The `stats` command displays the authenticated account's upload statistics by
@@ -228,13 +251,13 @@ the profile's `api_balance` field. Select at most one of these three options.
 
 | Path | Responsibility |
 | --- | --- |
-| `src/hashmob/cli/` | Typer commands, option help, and Rich output |
-| `src/hashmob/api.py` | HTTP requests and response validation |
-| `src/hashmob/config.py` | Local YAML configuration and token storage |
-| `src/hashmob/models.py` | Typed catalog records |
-| `src/hashmob/filters.py` | Filter parsing and matching |
-| `src/hashmob/catalog.py` | Catalog search and combined file selection |
-| `src/hashmob/storage.py` | DuckDB schema, snapshot updates, and catalog queries |
-| `src/hashmob/downloads.py` | Download jobs and local file storage |
-| `src/hashmob/exceptions/` | Application error types and CLI error formatting |
-| `src/hashmob/submissions.py` | Input validation and preparation of submissions |
+| `src/hmob/cli/` | Typer commands, option help, and Rich output |
+| `src/hmob/api.py` | HTTP requests and response validation |
+| `src/hmob/config.py` | Local YAML configuration and token storage |
+| `src/hmob/models.py` | Typed catalog records |
+| `src/hmob/filters.py` | Filter parsing and matching |
+| `src/hmob/catalog.py` | Catalog search and combined file selection |
+| `src/hmob/storage.py` | DuckDB schema, snapshot updates, and catalog queries |
+| `src/hmob/downloads.py` | Download jobs and local file storage |
+| `src/hmob/exceptions/` | Application error types and CLI error formatting |
+| `src/hmob/submissions.py` | Input validation and preparation of submissions |
